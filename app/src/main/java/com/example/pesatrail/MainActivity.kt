@@ -1,0 +1,2042 @@
+package com.example.pesatrail
+
+import android.app.DatePickerDialog
+import android.app.Activity
+import android.app.TimePickerDialog
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings as AndroidSettings
+import android.widget.Toast
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.example.pesatrail.ui.theme.PesaTrailTheme
+import android.util.Log
+import org.json.JSONException
+import org.json.JSONArray
+import org.json.JSONObject
+import java.math.BigDecimal
+import java.text.DecimalFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private data class AppPalette(
+    val ink: Color,
+    val panel: Color,
+    val panelRaised: Color,
+    val accent: Color,
+    val muted: Color,
+    val text: Color,
+    val secondary: Color,
+    val tertiary: Color,
+    val isDark: Boolean
+)
+
+private val LocalAppPalette = staticCompositionLocalOf {
+    AppPalette(
+        ink = Color(0xFF0C1110),
+        panel = Color(0xFF151D1A),
+        panelRaised = Color(0xFF1C2722),
+        accent = Color(0xFFB7F36B),
+        muted = Color(0xFF92A098),
+        text = Color(0xFFF4F7F1),
+        secondary = Color(0xFF79C6E8),
+        tertiary = Color(0xFFFFB45C),
+        isDark = true
+    )
+}
+
+private val Ink: Color @Composable get() = LocalAppPalette.current.ink
+private val Panel: Color @Composable get() = LocalAppPalette.current.panel
+private val PanelRaised: Color @Composable get() = LocalAppPalette.current.panelRaised
+private val Mint: Color @Composable get() = LocalAppPalette.current.accent
+private val Muted: Color @Composable get() = LocalAppPalette.current.muted
+private val White: Color @Composable get() = LocalAppPalette.current.text
+private val Orange = Color(0xFFFFB45C)
+private val defaultCategories = listOf("Food", "Transport", "Shopping", "Bills", "Health", "Airtime", "Home", "Other")
+private val defaultMethods = listOf("M-Pesa", "Cash", "Bank")
+private val themeNames = listOf("Trail Green", "Ocean Blue", "Sunset", "Violet")
+
+private fun themeAccent(name: String, darkMode: Boolean): Color = when (name) {
+    "Ocean Blue" -> if (darkMode) Color(0xFF74C5FF) else Color(0xFF156E9C)
+    "Sunset" -> if (darkMode) Color(0xFFFFA66E) else Color(0xFFB9531F)
+    "Violet" -> if (darkMode) Color(0xFFB9A0FF) else Color(0xFF6840AD)
+    else -> if (darkMode) Color(0xFFB7F36B) else Color(0xFF4F7F24)
+}
+
+private fun createPalette(darkMode: Boolean, theme: String): AppPalette {
+    val accent = themeAccent(theme, darkMode)
+    val secondary = when (theme) {
+        "Ocean Blue" -> Color(0xFF55C8C4)
+        "Sunset" -> Color(0xFFFF8B87)
+        "Violet" -> Color(0xFF8DD3C3)
+        else -> Color(0xFF79C6E8)
+    }
+    return if (darkMode) {
+        AppPalette(
+            ink = Color(0xFF0C1110),
+            panel = Color(0xFF151D1A),
+            panelRaised = Color(0xFF1C2722),
+            accent = accent,
+            muted = Color(0xFF92A098),
+            text = Color(0xFFF4F7F1),
+            secondary = secondary,
+            tertiary = Color(0xFFFFB45C),
+            isDark = true
+        )
+    } else {
+        AppPalette(
+            ink = Color(0xFFF3F5F0),
+            panel = Color(0xFFFFFFFF),
+            panelRaised = Color(0xFFE7ECE5),
+            accent = accent,
+            muted = Color(0xFF68756C),
+            text = Color(0xFF1B241E),
+            secondary = secondary,
+            tertiary = Color(0xFFB9531F),
+            isDark = false
+        )
+    }
+}
+
+private data class Expense(
+    val id: String,
+    val amount: Double,
+    val category: String,
+    val method: String,
+    val date: Long,
+    val note: String,
+    val recipient: String = "",
+    val transactionFee: Double = 0.0
+)
+
+private enum class Page { Dashboard, History, Budgets, Recurring, Add, Settings }
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            PesaTrailApp(this)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+}
+
+@Composable
+private fun PesaTrailApp(context: Context) {
+    var expenses by remember { mutableStateOf(loadExpenses(context)) }
+    var accountBalances by remember { mutableStateOf(loadAccountBalances(context)) }
+    var categories by remember { mutableStateOf(loadOptions(context, "categories", defaultCategories)) }
+    var methods by remember { mutableStateOf(loadOptions(context, "methods", defaultMethods)) }
+    val preferences = remember { context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE) }
+    var darkMode by remember { mutableStateOf(preferences.getBoolean("dark_mode", true)) }
+    var selectedTheme by remember {
+        mutableStateOf(preferences.getString("color_theme", themeNames.first())?.takeIf { it in themeNames } ?: themeNames.first())
+    }
+    var page by remember {
+        mutableStateOf(if ((context as? Activity)?.intent?.action == ACTION_REVIEW_BALANCES) Page.Settings else Page.Dashboard)
+    }
+    var dailyReminderEnabled by remember { mutableStateOf(preferences.getBoolean("daily_reminder_enabled", false)) }
+    var reminderHour by remember { mutableIntStateOf(preferences.getInt("daily_reminder_hour", 8)) }
+    var reminderMinute by remember { mutableIntStateOf(preferences.getInt("daily_reminder_minute", 0)) }
+    var reminderPermissionMessage by remember { mutableStateOf<String?>(null) }
+    var backStack by remember { mutableStateOf(emptyList<Page>()) }
+    var editing by remember { mutableStateOf<Expense?>(null) }
+    var deleting by remember { mutableStateOf<Expense?>(null) }
+    var showSplash by remember { mutableStateOf(true) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val coroutineScope = rememberCoroutineScope()
+
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (preferences.getBoolean("daily_reminder_enabled", false)) {
+                    val hour = preferences.getInt("daily_reminder_hour", 8)
+                    val minute = preferences.getInt("daily_reminder_minute", 0)
+                    if (scheduleDailyBalanceReminder(context, hour, minute)) {
+                        reminderPermissionMessage = null
+                    } else {
+                        reminderPermissionMessage = "Allow Alarms & reminders access to receive this at your chosen time."
+                    }
+                }
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        delay(1_100)
+        showSplash = false
+    }
+
+    fun persist(updated: List<Expense>) {
+        expenses = updated.sortedByDescending { it.date }
+        saveExpenses(context, expenses)
+    }
+
+    fun setAccountBalance(method: String, balance: Double) {
+        accountBalances = accountBalances + (method to balance)
+        saveAccountBalances(context, accountBalances)
+    }
+
+    fun adjustAccountBalance(method: String, delta: Double) {
+        setAccountBalance(method, (accountBalances[method] ?: 0.0) + delta)
+    }
+
+    fun addExpense(expense: Expense, reportedMpesaBalance: Double?) {
+        if (expense.method == "M-Pesa" && reportedMpesaBalance != null) {
+            val laterExpenses = (expenses + expense)
+                .filter { it.method == "M-Pesa" && it.date > expense.date }
+                .map { it.amount + it.transactionFee }
+            setAccountBalance("M-Pesa", balanceFromMpesaReport(reportedMpesaBalance, laterExpenses))
+        } else {
+            setAccountBalance(
+                expense.method,
+                balanceAfterExpense(accountBalances[expense.method], expense.amount, expense.transactionFee)
+            )
+        }
+        persist(listOf(expense) + expenses)
+    }
+
+    fun updateExpense(updated: Expense) {
+        val original = expenses.firstOrNull { it.id == updated.id } ?: return
+        val oldTotal = original.amount + original.transactionFee
+        val newTotal = updated.amount + updated.transactionFee
+        if (original.method == updated.method) {
+            adjustAccountBalance(original.method, oldTotal - newTotal)
+        } else {
+            adjustAccountBalance(original.method, oldTotal)
+            adjustAccountBalance(updated.method, -newTotal)
+        }
+        persist(expenses.map { if (it.id == updated.id) updated else it })
+    }
+
+    fun deleteExpense(expense: Expense) {
+        adjustAccountBalance(expense.method, expense.amount + expense.transactionFee)
+        persist(expenses.filterNot { it.id == expense.id })
+    }
+
+    fun addCategory(name: String) {
+        categories = categories + name
+        saveOptions(context, "categories", categories)
+    }
+
+    fun addMethod(name: String) {
+        methods = methods + name
+        saveOptions(context, "methods", methods)
+    }
+
+    fun enableDailyReminder() {
+        dailyReminderEnabled = true
+        preferences.edit().putBoolean("daily_reminder_enabled", true).apply()
+        if (!scheduleDailyBalanceReminder(context, reminderHour, reminderMinute) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            reminderPermissionMessage = "Allow Alarms & reminders access to receive this at your chosen time."
+            val request = Intent(AndroidSettings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                .setData(Uri.parse("package:${context.packageName}"))
+            context.startActivity(request)
+        } else {
+            reminderPermissionMessage = null
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            reminderPermissionMessage = null
+            enableDailyReminder()
+        } else {
+            reminderPermissionMessage = "Allow notifications to receive your daily balance reminder."
+            Toast.makeText(context, "Allow notifications to receive your daily balance reminder.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun setDailyReminderEnabled(enabled: Boolean) {
+        if (!enabled) {
+            dailyReminderEnabled = false
+            reminderPermissionMessage = null
+            preferences.edit().putBoolean("daily_reminder_enabled", false).apply()
+            cancelDailyBalanceReminder(context)
+            return
+        }
+
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            enableDailyReminder()
+        }
+    }
+
+    fun setDailyReminderTime(hour: Int, minute: Int) {
+        reminderHour = hour
+        reminderMinute = minute
+        preferences.edit()
+            .putInt("daily_reminder_hour", hour)
+            .putInt("daily_reminder_minute", minute)
+            .apply()
+        if (dailyReminderEnabled) enableDailyReminder()
+    }
+
+    fun removeCategory(name: String) {
+        categories = categories.filterNot { it == name }
+        saveOptions(context, "categories", categories)
+    }
+
+    fun removeMethod(name: String) {
+        methods = methods.filterNot { it == name }
+        saveOptions(context, "methods", methods)
+    }
+
+    fun navigateTo(destination: Page) {
+        if (destination != page) {
+            backStack = backStack + page
+            page = destination
+        }
+    }
+
+    fun goBack() {
+        if (drawerState.isOpen) {
+            coroutineScope.launch { drawerState.close() }
+        } else if (backStack.isNotEmpty()) {
+            page = backStack.last()
+            backStack = backStack.dropLast(1)
+        } else if (page != Page.Dashboard) {
+            page = Page.Dashboard
+        }
+    }
+
+    BackHandler(enabled = drawerState.isOpen || backStack.isNotEmpty() || page != Page.Dashboard) {
+        goBack()
+    }
+
+    val palette = remember(darkMode, selectedTheme) { createPalette(darkMode, selectedTheme) }
+    SideEffect {
+        val activity = context as Activity
+        WindowInsetsControllerCompat(activity.window, activity.window.decorView).apply {
+            isAppearanceLightStatusBars = !darkMode
+            isAppearanceLightNavigationBars = !darkMode
+        }
+    }
+
+    PesaTrailTheme(
+        darkTheme = darkMode,
+        accent = palette.accent,
+        secondary = palette.secondary,
+        tertiary = palette.tertiary
+    ) {
+        CompositionLocalProvider(LocalAppPalette provides palette) {
+            Crossfade(targetState = showSplash, animationSpec = tween(450), label = "launch transition") { showingSplash ->
+                if (showingSplash) {
+                    SplashScreen()
+                } else {
+                    Surface(modifier = Modifier.fillMaxSize(), color = Ink) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .statusBarsPadding()
+                                .displayCutoutPadding()
+                                .navigationBarsPadding()
+                                .imePadding()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (backStack.isNotEmpty()) {
+                                    IconButton(onClick = ::goBack) {
+                                        Text("←", color = Mint, fontSize = 24.sp)
+                                    }
+                                }
+                                Text(
+                                    when (page) {
+                                        Page.Dashboard -> "Home"
+                                        Page.History -> "Activity"
+                                        Page.Budgets -> "Budgets"
+                                        Page.Recurring -> "Recurring"
+                                        Page.Add -> "Add expense"
+                                        Page.Settings -> "Settings"
+                                    },
+                                    color = White,
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { navigateTo(Page.Settings) }) {
+                                    Text("⚙", color = Mint, fontSize = 25.sp)
+                                }
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                when (page) {
+                                    Page.Dashboard -> DashboardScreen(
+                                        expenses = expenses,
+                                        accountBalances = accountBalances,
+                                        methods = methods,
+                                        onHistory = { navigateTo(Page.History) }
+                                    )
+                                    Page.History -> HistoryScreen(
+                                        expenses = expenses,
+                                        onEdit = { editing = it },
+                                        onDelete = { deleting = it }
+                                    )
+                                    Page.Budgets -> BudgetsScreen(onNew = { navigateTo(Page.Settings) })
+                                    Page.Recurring -> RecurringScreen(onAdd = { navigateTo(Page.Add) })
+                                    Page.Add -> AddExpenseScreen(
+                                        categories = categories,
+                                        methods = methods,
+                                        onAddCategory = ::addCategory,
+                                        onAddMethod = ::addMethod,
+                                        onSave = { expense, reportedBalance ->
+                                            addExpense(expense, reportedBalance)
+                                            navigateTo(Page.Dashboard)
+                                        }
+                                    )
+                                    Page.Settings -> SettingsScreen(
+                                        darkMode = darkMode,
+                                        selectedTheme = selectedTheme,
+                                        categories = categories,
+                                        methods = methods,
+                                        accountBalances = accountBalances,
+                                        onSetAccountBalance = ::setAccountBalance,
+                                        reminderEnabled = dailyReminderEnabled,
+                                        reminderHour = reminderHour,
+                                        reminderMinute = reminderMinute,
+                                        reminderPermissionMessage = reminderPermissionMessage,
+                                        onReminderEnabledChange = ::setDailyReminderEnabled,
+                                        onReminderTimeChange = ::setDailyReminderTime,
+                                        onDarkModeChange = { enabled ->
+                                            darkMode = enabled
+                                            preferences.edit().putBoolean("dark_mode", enabled).apply()
+                                        },
+                                        onThemeChange = { theme ->
+                                            selectedTheme = theme
+                                            preferences.edit().putString("color_theme", theme).apply()
+                                        },
+                                        onAddCategory = ::addCategory,
+                                        onAddMethod = ::addMethod,
+                                        onRemoveCategory = ::removeCategory,
+                                        onRemoveMethod = ::removeMethod
+                                    )
+                                }
+                            }
+                            BottomAppShell(
+                                page = page,
+                                onNavigate = ::navigateTo,
+                                onAdd = { navigateTo(Page.Add) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            editing?.let { expense ->
+                ExpenseEditDialog(
+                    expense = expense,
+                    categories = categories,
+                    methods = methods,
+                    onAddCategory = ::addCategory,
+                    onAddMethod = ::addMethod,
+                    onDismiss = { editing = null },
+                    onSave = { updated ->
+                        updateExpense(updated)
+                        editing = null
+                    }
+                )
+            }
+            deleting?.let { expense ->
+                AlertDialog(
+                    onDismissRequest = { deleting = null },
+                    containerColor = PanelRaised,
+                    title = { Text("Delete this expense?", color = White, fontWeight = FontWeight.Bold) },
+                    text = { Text("KSh ${money(expense.amount)} · ${expense.category}", color = Muted) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            deleteExpense(expense)
+                            deleting = null
+                        }) { Text("Delete", color = Color(0xFFFF7777)) }
+                    },
+                    dismissButton = { TextButton(onClick = { deleting = null }) { Text("Keep", color = White) }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SplashScreen() {
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val catScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.72f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 320f),
+        label = "cat entrance"
+    )
+    Box(
+        modifier = Modifier.fillMaxSize().background(Ink),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Image(
+                painter = painterResource(R.drawable.pesa_trail_logo),
+                contentDescription = "Pesa Trail logo",
+                modifier = Modifier.size(190.dp).graphicsLayer { scaleX = catScale; scaleY = catScale }
+            )
+            Spacer(Modifier.height(22.dp))
+            Text("PESA TRAIL", color = White, fontSize = 25.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp)
+            Spacer(Modifier.height(7.dp))
+            Text("Your money, your trail.", color = Muted, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    darkMode: Boolean,
+    selectedTheme: String,
+    categories: List<String>,
+    methods: List<String>,
+    accountBalances: Map<String, Double>,
+    reminderEnabled: Boolean,
+    reminderHour: Int,
+    reminderMinute: Int,
+    reminderPermissionMessage: String?,
+    onDarkModeChange: (Boolean) -> Unit,
+    onThemeChange: (String) -> Unit,
+    onSetAccountBalance: (String, Double) -> Unit,
+    onReminderEnabledChange: (Boolean) -> Unit,
+    onReminderTimeChange: (Int, Int) -> Unit,
+    onAddCategory: (String) -> Unit,
+    onAddMethod: (String) -> Unit,
+    onRemoveCategory: (String) -> Unit,
+    onRemoveMethod: (String) -> Unit
+) {
+    var pendingRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var addingOption by remember { mutableStateOf<String?>(null) }
+    var editingAccount by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val accountMethods = (methods + accountBalances.keys).distinct()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 78.dp)
+    ) {
+        Text("MAKE IT YOURS", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
+        Text("Appearance", color = White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(18.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("Display mode", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(Modifier.height(5.dp))
+                Text("Choose the look that feels right.", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    SelectChip("Dark", selected = darkMode, modifier = Modifier.weight(1f)) { onDarkModeChange(true) }
+                    SelectChip("Light", selected = !darkMode, modifier = Modifier.weight(1f)) { onDarkModeChange(false) }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("Accounts", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(Modifier.height(5.dp))
+                Text("Set a starting balance; expenses and fees update it automatically.", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                if (accountMethods.isEmpty()) {
+                    Text("Add a payment method to create an account.", color = Muted, fontSize = 12.sp)
+                } else {
+                    accountMethods.forEach { method ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(method, color = White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(
+                                    accountBalances[method]?.let { "KSh ${money(it)}" } ?: "Starting balance not set",
+                                    color = Muted,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            TextButton(onClick = { editingAccount = method }) {
+                                Text(if (accountBalances.containsKey(method)) "Edit" else "Set balance", color = Mint)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("Daily balance reminder", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(Modifier.height(5.dp))
+                Text("Get a morning reminder to check and correct your balances.", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = reminderEnabled, onCheckedChange = onReminderEnabledChange)
+                    Spacer(Modifier.width(10.dp))
+                    Text(if (reminderEnabled) "On" else "Off", color = White, fontSize = 13.sp)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        TimePickerDialog(
+                            context,
+                            { _, hour, minute -> onReminderTimeChange(hour, minute) },
+                            reminderHour,
+                            reminderMinute,
+                            android.text.format.DateFormat.is24HourFormat(context)
+                        ).show()
+                    }) {
+                        Text(
+                            String.format(Locale.getDefault(), "%02d:%02d", reminderHour, reminderMinute),
+                            color = Mint,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Text("Tap the notification to review or edit any account balance.", color = Muted, fontSize = 11.sp)
+                reminderPermissionMessage?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, color = Orange, fontSize = 11.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        ManageOptionsCard(
+            title = "Expense categories",
+            options = categories,
+            onAdd = { addingOption = "category" },
+            onRemove = { pendingRemoval = "category" to it }
+        )
+        Spacer(Modifier.height(14.dp))
+        ManageOptionsCard(
+            title = "Payment methods",
+            options = methods,
+            onAdd = { addingOption = "method" },
+            onRemove = { pendingRemoval = "method" to it }
+        )
+        Spacer(Modifier.height(14.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("Color theme", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(Modifier.height(5.dp))
+                Text("Pick an accent for buttons and highlights.", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(14.dp))
+                themeNames.chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.padding(bottom = 9.dp)) {
+                        row.forEach { name ->
+                            ThemeOption(
+                                name = name,
+                                accent = themeAccent(name, darkMode),
+                                selected = name == selectedTheme,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onThemeChange(name) }
+                            )
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PixelCat(Modifier.size(42.dp), dark = !darkMode)
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Pesa Trail", color = White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("${if (darkMode) "Dark" else "Light"} · $selectedTheme", color = Muted, fontSize = 12.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+    }
+
+    pendingRemoval?.let { (type, name) ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoval = null },
+            containerColor = PanelRaised,
+            title = { Text("Remove $name?", color = White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "This removes it from future selections. Existing expenses keep their saved label.",
+                    color = Muted
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (type == "category") onRemoveCategory(name) else onRemoveMethod(name)
+                    pendingRemoval = null
+                }) { Text("Remove", color = Color(0xFFFF8585)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("Cancel", color = Muted) } }
+        )
+    }
+
+    addingOption?.let { type ->
+        AddOptionDialog(
+            title = if (type == "category") "Add a category" else "Add a payment method",
+            existing = if (type == "category") categories else methods,
+            onDismiss = { addingOption = null },
+            onAdd = { name ->
+                if (type == "category") onAddCategory(name) else onAddMethod(name)
+                addingOption = null
+            }
+        )
+    }
+
+    editingAccount?.let { method ->
+        AccountBalanceDialog(
+            method = method,
+            currentBalance = accountBalances[method],
+            onDismiss = { editingAccount = null },
+            onSave = { balance ->
+                onSetAccountBalance(method, balance)
+                editingAccount = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun AccountBalanceDialog(
+    method: String,
+    currentBalance: Double?,
+    onDismiss: () -> Unit,
+    onSave: (Double) -> Unit
+) {
+    var value by remember(method) { mutableStateOf(currentBalance?.let(::decimalInput).orEmpty()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelRaised,
+        title = { Text("$method balance", color = White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Enter the current balance. This replaces the saved amount.", color = Muted, fontSize = 12.sp)
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { input ->
+                        if (input.matches(Regex("^-?\\d{0,10}(\\.\\d{0,2})?$"))) {
+                            value = input
+                            error = null
+                        }
+                    },
+                    label = { Text("Balance (KSh)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    colors = fieldColors()
+                )
+                error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val balance = value.toDoubleOrNull()
+                if (balance == null || !balance.isFinite()) error = "Enter a valid balance."
+                else onSave(balance)
+            }) { Text("Save balance", color = Mint, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
+    )
+}
+
+@Composable
+private fun ManageOptionsCard(
+    title: String,
+    options: List<String>,
+    onAdd: () -> Unit,
+    onRemove: (String) -> Unit
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = onAdd) { Text("+ Add", color = Mint) }
+            }
+            options.forEach { option ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(option, color = White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { onRemove(option) }) {
+                        Text("Remove", color = Color(0xFFFF8585), fontSize = 12.sp)
+                    }
+                }
+            }
+            if (options.isEmpty()) {
+                Text("No options yet. Add one before logging a new expense.", color = Muted, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeOption(
+    name: String,
+    accent: Color,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) accent.copy(alpha = 0.15f) else PanelRaised)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(Modifier.size(13.dp).clip(CircleShape).background(accent))
+        Text(name, color = if (selected) accent else White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun AddExpenseScreen(
+    categories: List<String>,
+    methods: List<String>,
+    onAddCategory: (String) -> Unit,
+    onAddMethod: (String) -> Unit,
+    onSave: (Expense, Double?) -> Unit
+) {
+    var amount by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf(categories.firstOrNull().orEmpty()) }
+    var method by remember { mutableStateOf(methods.firstOrNull().orEmpty()) }
+    var recipient by remember { mutableStateOf("") }
+    var feeText by remember { mutableStateOf("0") }
+    var note by remember { mutableStateOf("") }
+    var date by remember { mutableStateOf(System.currentTimeMillis()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var mpesaFeedback by remember { mutableStateOf<String?>(null) }
+    var showMpesaPaste by remember { mutableStateOf(false) }
+    var mpesaMessage by remember { mutableStateOf("") }
+    var mpesaError by remember { mutableStateOf<String?>(null) }
+    var mpesaAccountBalance by remember { mutableStateOf<Double?>(null) }
+    var optionDialog by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 78.dp)
+            .verticalScroll(rememberScrollState())
+    ) {
+        Text("NEW EXPENSE", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
+        Text("Where did it go?", color = White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = PanelRaised), shape = RoundedCornerShape(15.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Paid with M-Pesa?", color = White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Paste a confirmation to fill in the details.", color = Muted, fontSize = 11.sp)
+                }
+                TextButton(onClick = {
+                    mpesaError = null
+                    showMpesaPaste = true
+                }) { Text("Paste message", color = Mint, fontWeight = FontWeight.Bold) }
+            }
+        }
+        mpesaFeedback?.let { Text(it, color = Mint, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp)) }
+        Spacer(Modifier.height(12.dp))
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Panel),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Text("AMOUNT", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 5.dp, bottom = 13.dp)) {
+                    Text("KSh", color = Mint, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(10.dp))
+                    BasicTextField(
+                        value = amount,
+                        onValueChange = { input ->
+                            if (input.matches(Regex("^\\d{0,9}(\\.\\d{0,2})?$"))) {
+                                amount = input
+                                error = null
+                            }
+                        },
+                        textStyle = MaterialTheme.typography.headlineLarge.copy(color = White, fontWeight = FontWeight.Bold),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        decorationBox = { inner ->
+                            Box {
+                                if (amount.isEmpty()) Text("0", color = Muted.copy(alpha = 0.65f), fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                                inner()
+                            }
+                        }
+                    )
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(100, 200, 500, 1000).forEach { quick ->
+                        QuickAmount("＋${quick}") { amount = quick.toString() }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(17.dp))
+        FieldLabel("CATEGORY")
+        ChipGrid(items = categories, selected = category, onSelect = { category = it })
+        Spacer(Modifier.height(7.dp))
+        AddOptionPill("Add category") { optionDialog = "category" }
+        Spacer(Modifier.height(14.dp))
+        FieldLabel("PAID WITH")
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        ) {
+            if (method.isNotBlank() && method !in methods) {
+                SelectChip("$method · pasted", selected = true, modifier = Modifier.width(145.dp)) { }
+            }
+            methods.forEach { item ->
+                SelectChip(item, selected = method == item, modifier = Modifier.width(104.dp)) { method = item }
+            }
+            AddOptionPill("Add method") { optionDialog = "method" }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FieldLabel("DATE")
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = {
+                val cal = Calendar.getInstance().apply { timeInMillis = date }
+                DatePickerDialog(
+                    context,
+                    { _, year, month, day ->
+                        val chosen = Calendar.getInstance().apply {
+                            set(year, month, day, 12, 0, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        date = chosen.timeInMillis
+                    },
+                    cal.get(Calendar.YEAR),
+                    cal.get(Calendar.MONTH),
+                    cal.get(Calendar.DAY_OF_MONTH)
+                ).show()
+            }) {
+                Text("▦  ${formatDate(date)}", color = White, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        OutlinedTextField(
+            value = recipient,
+            onValueChange = { if (it.length <= 100) recipient = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("Recipient (optional)", color = Muted) },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = fieldColors()
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = feeText,
+            onValueChange = { input ->
+                if (input.matches(Regex("^\\d{0,9}(\\.\\d{0,2})?$"))) feeText = input
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Transaction fee (KSh)") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = fieldColors()
+        )
+        OutlinedTextField(
+            value = note,
+            onValueChange = { if (it.length <= 80) note = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("Add a note (optional)", color = Muted) },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = fieldColors()
+        )
+        Spacer(Modifier.height(12.dp))
+        error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp)) }
+        Button(
+            onClick = {
+                val value = amount.toDoubleOrNull()
+                if (value == null || value <= 0.0) {
+                    error = "Enter an amount greater than zero."
+                } else if (category !in categories) {
+                    error = "Choose or add a category before saving."
+                } else if (method.isBlank()) {
+                    error = "Choose or add a payment method before saving."
+                } else {
+                    onSave(
+                        Expense(
+                            id = UUID.randomUUID().toString(),
+                            amount = value,
+                            category = category,
+                            method = method,
+                            date = date,
+                            note = note.trim(),
+                            recipient = recipient.trim(),
+                            transactionFee = feeText.toDoubleOrNull() ?: 0.0
+                        ),
+                        mpesaAccountBalance
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(18.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink)
+        ) {
+            Text("Save expense", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(8.dp))
+            Text("→", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+
+    optionDialog?.let { type ->
+        AddOptionDialog(
+            title = if (type == "category") "Add a category" else "Add a payment method",
+            existing = if (type == "category") categories else methods,
+            onDismiss = { optionDialog = null },
+            onAdd = { name ->
+                if (type == "category") {
+                    onAddCategory(name)
+                    category = name
+                } else {
+                    onAddMethod(name)
+                    method = name
+                }
+                optionDialog = null
+            }
+        )
+    }
+
+    if (showMpesaPaste) {
+        AlertDialog(
+            onDismissRequest = { showMpesaPaste = false },
+            containerColor = PanelRaised,
+            title = { Text("Paste M-Pesa message", color = White, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Parsed on-device when you tap Fill expense; the message itself isn't saved.", color = Muted, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = mpesaMessage,
+                        onValueChange = {
+                            mpesaMessage = it
+                            mpesaError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Paste the full M-Pesa confirmation here", color = Muted) },
+                        minLines = 4,
+                        maxLines = 7,
+                        colors = fieldColors()
+                    )
+                    TextButton(onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        mpesaMessage = clipboard?.primaryClip
+                            ?.takeIf { it.itemCount > 0 }
+                            ?.getItemAt(0)
+                            ?.coerceToText(context)
+                            ?.toString()
+                            .orEmpty()
+                        mpesaError = if (mpesaMessage.isBlank()) "The clipboard is empty." else null
+                    }) { Text("Paste from clipboard", color = Mint) }
+                    mpesaError?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val parsed = parseMpesaMessage(mpesaMessage)
+                    if (parsed == null) {
+                        mpesaError = "Couldn't find a transaction amount. Paste a complete M-Pesa confirmation."
+                    } else {
+                        amount = decimalInput(parsed.amount)
+                        recipient = parsed.recipient.orEmpty()
+                        date = parsed.date ?: date
+                        feeText = decimalInput(parsed.transactionFee ?: 0.0)
+                        mpesaAccountBalance = parsed.accountBalance
+                        method = "M-Pesa"
+                        mpesaFeedback = buildList {
+                            add("M-Pesa details filled.")
+                            if (parsed.date == null) add("Date not found; current date kept.")
+                            if (parsed.recipient.isNullOrBlank()) add("Recipient not found.")
+                            if (parsed.transactionFee == null) add("Fee not found; set to KSh 0.")
+                            if (parsed.accountBalance != null) add("M-Pesa balance updated.")
+                        }.joinToString(" ")
+                        error = null
+                        showMpesaPaste = false
+                    }
+                }) { Text("Fill expense", color = Mint, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { showMpesaPaste = false }) { Text("Cancel", color = Muted) } }
+        )
+    }
+}
+
+@Composable
+private fun QuickAmount(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(PanelRaised)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 9.dp)
+    ) {
+        Text(label, color = White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun FieldLabel(value: String) {
+    Text(value, color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp, modifier = Modifier.padding(bottom = 8.dp))
+}
+
+@Composable
+private fun AddOptionPill(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(11.dp))
+            .background(PanelRaised)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text("+ $label", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun AddOptionDialog(
+    title: String,
+    existing: List<String>,
+    onDismiss: () -> Unit,
+    onAdd: (String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelRaised,
+        title = { Text(title, color = White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { value ->
+                        if (value.length <= 24) {
+                            name = value
+                            error = null
+                        }
+                    },
+                    placeholder = { Text("Enter a name", color = Muted) },
+                    singleLine = true,
+                    colors = fieldColors()
+                )
+                error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val value = name.trim()
+                when {
+                    value.isEmpty() -> error = "Enter a name first."
+                    existing.any { it.equals(value, ignoreCase = true) } -> error = "That name already exists."
+                    else -> onAdd(value)
+                }
+            }) { Text("Add", color = Mint, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
+    )
+}
+
+@Composable
+private fun ChipGrid(items: List<String>, selected: String, onSelect: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.chunked(4).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { item ->
+                    SelectChip(item, selected == item, modifier = Modifier.weight(1f)) { onSelect(item) }
+                }
+                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (selected) Mint.copy(alpha = 0.16f) else Panel)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 11.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (selected) Mint else Muted,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun BottomAppShell(
+    page: Page,
+    onNavigate: (Page) -> Unit,
+    onAdd: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (page == Page.Dashboard || page == Page.History) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 22.dp, end = 18.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onAdd,
+                    modifier = Modifier.weight(1f).height(58.dp),
+                    shape = RoundedCornerShape(30.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (LocalAppPalette.current.isDark) Color.White else Mint, contentColor = Ink)
+                ) {
+                    Text(if (page == Page.Dashboard) "＋  Transfer" else "＋  Add", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(58.dp)
+                        .clip(RoundedCornerShape(30.dp))
+                        .background(Panel)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { /* Voice entry reserved for a future integration. */ }, modifier = Modifier.weight(1f)) {
+                        Text("◉", color = White, fontSize = 25.sp)
+                    }
+                    Box(Modifier.width(1.dp).height(30.dp).background(Muted.copy(alpha = .45f)))
+                    IconButton(onClick = onAdd, modifier = Modifier.weight(1f)) {
+                        Text("+", color = White, fontSize = 28.sp)
+                    }
+                }
+            }
+        } else if (page == Page.Budgets || page == Page.Recurring) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Button(
+                    onClick = onAdd,
+                    modifier = Modifier.height(58.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = PanelRaised, contentColor = White)
+                ) {
+                    Text("+", fontSize = 24.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(if (page == Page.Budgets) "New" else "Add", fontSize = 16.sp)
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(74.dp)
+                .background(PanelRaised),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(
+                Page.Dashboard to ("▦" to "Home"),
+                Page.History to ("↕" to "Activity"),
+                Page.Budgets to ("▣" to "Budgets"),
+                Page.Recurring to ("⇄" to "Recurring")
+            ).forEach { (target, item) ->
+                val selected = page == target
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .clickable { onNavigate(target) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(item.first, color = if (selected) Mint else Muted, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(3.dp))
+                    Text(item.second, color = if (selected) White else Muted, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BudgetsScreen(onNew: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("▦+", color = Muted, fontSize = 64.sp, lineHeight = 58.sp)
+            Spacer(Modifier.height(24.dp))
+            Text("No budgets set", color = White, fontSize = 21.sp)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Set a weekly or monthly limit on one or more categories to track spending.",
+                color = Muted,
+                fontSize = 14.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecurringScreen(onAdd: () -> Unit) {
+    Box(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("↻", color = Muted, fontSize = 58.sp)
+            Spacer(Modifier.height(20.dp))
+            Text("No recurring entries", color = White, fontSize = 21.sp)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Add regular expenses so Pesa Trail can keep them visible.",
+                color = Muted,
+                fontSize = 14.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashboardScreen(
+    expenses: List<Expense>,
+    accountBalances: Map<String, Double>,
+    methods: List<String>,
+    onHistory: () -> Unit
+) {
+    val month = startOfMonth()
+    val monthExpenses = expenses.filter { it.date >= month }
+    val monthTotal = monthExpenses.sumOf { it.amount }
+    val year = Calendar.getInstance().apply {
+        set(Calendar.MONTH, Calendar.JANUARY)
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    val yearTotal = expenses.filter { it.date >= year }.sumOf { it.amount }
+    val accountNames = (methods + accountBalances.keys).distinct()
+    val totalBalance = accountNames.sumOf { accountBalances[it] ?: 0.0 }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SummaryCard("Income (mo)", 0.0, Modifier.weight(1f), Mint)
+                    SummaryCard("Spent (mo)", monthTotal, Modifier.weight(1f), Mint)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SummaryCard("Net (mo)", -monthTotal, Modifier.weight(1f), Mint)
+                    SummaryCard("Spent this year", yearTotal, Modifier.weight(1f), Mint)
+                }
+            }
+        }
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Panel),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("▣", color = Muted, fontSize = 20.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Accounts", color = White, fontSize = 17.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text("›", color = White, fontSize = 24.sp)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("Total balance", color = Muted, fontSize = 12.sp)
+                    Text("KES ${money(totalBalance)}", color = White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(10.dp))
+                    if (accountNames.isEmpty()) {
+                        Text("No accounts yet", color = Muted, fontSize = 13.sp)
+                    } else {
+                        accountNames.take(5).forEach { account ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(PanelRaised),
+                                    contentAlignment = Alignment.Center
+                                ) { Text(account.firstOrNull()?.uppercase() ?: "•", color = Mint, fontSize = 16.sp) }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(account, color = White, fontSize = 16.sp)
+                                    Text("Account · ${accountBalances.containsKey(account).let { if (it) "tracked" else "No entries" }}", color = Muted, fontSize = 12.sp)
+                                }
+                                Text("KES ${money(accountBalances[account] ?: 0.0)}", color = Muted, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Panel),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().height(210.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                    Text("Daily Spending (30d)", color = White, fontSize = 16.sp)
+                    Spacer(Modifier.weight(1f))
+                    DailySpendingChart(expenses)
+                }
+            }
+        }
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Panel),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("By Category", color = White, fontSize = 16.sp)
+                    Spacer(Modifier.weight(1f))
+                    Text("••", color = Mint, fontSize = 20.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailySpendingChart(expenses: List<Expense>) {
+    val now = Calendar.getInstance()
+    val buckets = (29 downTo 0).map { offset ->
+        val day = Calendar.getInstance().apply {
+            timeInMillis = now.timeInMillis
+            add(Calendar.DAY_OF_YEAR, -offset)
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        expenses.filter { it.date >= day && it.date < day + 24 * 60 * 60 * 1000 }.sumOf { it.amount }.toFloat()
+    }
+    val maxValue = (buckets.maxOrNull() ?: 0f).takeIf { it > 0f } ?: 1f
+
+    Canvas(modifier = Modifier.fillMaxWidth().height(145.dp)) {
+        val left = 42f
+        val bottom = size.height - 22f
+        val chartWidth = size.width - left
+        val chartHeight = bottom - 8f
+        for (i in 0..4) {
+            val y = 8f + chartHeight * i / 4f
+            drawLine(Muted.copy(alpha = .15f), androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(size.width, y), 1f)
+        }
+        if (buckets.any { it > 0f }) {
+            var previous: androidx.compose.ui.geometry.Offset? = null
+            buckets.forEachIndexed { index, value ->
+                val x = left + chartWidth * index / (buckets.size - 1).coerceAtLeast(1)
+                val y = bottom - chartHeight * (value / maxValue)
+                val point = androidx.compose.ui.geometry.Offset(x, y)
+                previous?.let { drawLine(Color.White, it, point, 4f, StrokeCap.Round) }
+                previous = point
+            }
+        } else {
+            drawLine(Muted.copy(alpha = .5f), androidx.compose.ui.geometry.Offset(left, bottom), androidx.compose.ui.geometry.Offset(size.width, bottom), 3f)
+        }
+    }
+}
+
+@Composable
+private fun chartColors() = listOf(Mint, Color(0xFF79C6E8), Orange, Color(0xFFE88AC8), Color(0xFFA899FF))
+
+@Composable
+private fun SummaryCard(label: String, amount: Double, modifier: Modifier = Modifier) {
+    SummaryCard(label, amount, modifier, Mint)
+}
+
+@Composable
+private fun SummaryCard(label: String, amount: Double, modifier: Modifier, accent: Color) {
+    Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(label, color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+            Spacer(Modifier.height(7.dp))
+            Text("KES ${money(amount)}", color = White, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun SectionHeading(title: String, eyebrow: String?, modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
+        if (eyebrow != null) Text(eyebrow, color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
+        Text(title, color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun HistoryScreen(
+    expenses: List<Expense>,
+    onEdit: (Expense) -> Unit,
+    onDelete: (Expense) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    var sortBy by remember { mutableStateOf("Recent") }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    val filtered = expenses.filter {
+        (query.isBlank() || it.category.contains(query, true) ||
+            it.method.contains(query, true) || it.note.contains(query, true) ||
+            money(it.amount).contains(query.trim().replace(",", "")))
+    }.let { matching ->
+        when (sortBy) {
+            "Category" -> matching.sortedWith(compareBy<Expense> { it.category.lowercase(Locale.getDefault()) }.thenByDescending { it.date })
+            "Month" -> matching.sortedWith(compareByDescending<Expense> { monthSortKey(it.date) }.thenByDescending { it.date })
+            "Payment method" -> matching.sortedWith(compareBy<Expense> { it.method.lowercase(Locale.getDefault()) }.thenByDescending { it.date })
+            else -> matching.sortedByDescending { it.date }
+        }
+    }
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Text("YOUR TRAIL", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
+        Text("Expense history", color = White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("Search category, note or amount", color = Muted, fontSize = 13.sp) },
+            leadingIcon = { Text("⌕", color = Mint, fontSize = 22.sp) },
+            singleLine = true,
+            shape = RoundedCornerShape(15.dp),
+            colors = fieldColors()
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("SORT BY", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+            Spacer(Modifier.weight(1f))
+            Box {
+                SelectChip("$sortBy  ▾", selected = sortBy != "Recent", modifier = Modifier.widthIn(min = 132.dp)) {
+                    sortMenuExpanded = true
+                }
+                DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
+                    listOf("Recent", "Category", "Month", "Payment method").forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option) },
+                            onClick = {
+                                sortBy = option
+                                sortMenuExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (filtered.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                EmptyState(if (query.isBlank()) "No expenses yet" else "No matching expenses", if (query.isBlank()) "Your saved expenses will show up here." else "Try another search.")
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 100.dp)
+            ) {
+                items(filtered, key = { it.id }) { expense ->
+                    ExpenseRow(expense, onEdit = { onEdit(expense) }, onDelete = { onDelete(expense) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpenseRow(expense: Expense, onEdit: (() -> Unit)? = null, onDelete: (() -> Unit)? = null) {
+    val color = categoryColor(expense.category)
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Panel),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 11.dp, end = 10.dp, bottom = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(39.dp).clip(RoundedCornerShape(13.dp)).background(color.copy(alpha = .14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(categoryMark(expense.category), color = color, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    expense.note.ifBlank { expense.recipient.ifBlank { expense.category } },
+                    color = White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    buildList {
+                        add(expense.category)
+                        add(expense.method)
+                        add(formatDate(expense.date))
+                        if (expense.note.isNotBlank() && expense.recipient.isNotBlank()) add(expense.recipient)
+                    }.joinToString("  ·  "),
+                    color = Muted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(5.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text("−${money(expense.amount)}", color = White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                if (expense.transactionFee > 0) {
+                    Text("Fee ${money(expense.transactionFee)}", color = Muted, fontSize = 9.sp)
+                }
+                if (onEdit != null && onDelete != null) {
+                    Row {
+                        Text("Edit", color = Mint, fontSize = 10.sp, modifier = Modifier.clickable(onClick = onEdit).padding(5.dp))
+                        Text("Delete", color = Color(0xFFFF8585), fontSize = 10.sp, modifier = Modifier.clickable(onClick = onDelete).padding(5.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(title: String, message: String) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        PixelCat(Modifier.size(72.dp), dark = false)
+        Spacer(Modifier.height(12.dp))
+        Text(title, color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(message, color = Muted, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun ExpenseEditDialog(
+    expense: Expense,
+    categories: List<String>,
+    methods: List<String>,
+    onAddCategory: (String) -> Unit,
+    onAddMethod: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (Expense) -> Unit
+) {
+    var amount by remember(expense.id) { mutableStateOf(money(expense.amount)) }
+    var category by remember(expense.id) { mutableStateOf(expense.category) }
+    var method by remember(expense.id) { mutableStateOf(expense.method) }
+    var recipient by remember(expense.id) { mutableStateOf(expense.recipient) }
+    var feeText by remember(expense.id) { mutableStateOf(decimalInput(expense.transactionFee)) }
+    var note by remember(expense.id) { mutableStateOf(expense.note) }
+    var date by remember(expense.id) { mutableStateOf(expense.date) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var optionDialog by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelRaised,
+        title = { Text("Edit expense", color = White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    amount,
+                    { value -> if (value.matches(Regex("^\\d{0,9}(\\.\\d{0,2})?$"))) amount = value },
+                    label = { Text("Amount (KSh)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    colors = fieldColors()
+                )
+                Text("CATEGORY", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    categories.forEach { SelectChip(it, category == it, modifier = Modifier.width(90.dp)) { category = it } }
+                    AddOptionPill("Add") { optionDialog = "category" }
+                }
+                Text("PAYMENT METHOD", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    methods.forEach { SelectChip(it, method == it, modifier = Modifier.width(90.dp)) { method = it } }
+                    AddOptionPill("Add") { optionDialog = "method" }
+                }
+                TextButton(onClick = {
+                    val cal = Calendar.getInstance().apply { timeInMillis = date }
+                    DatePickerDialog(context, { _, year, month, day ->
+                        date = Calendar.getInstance().apply {
+                            set(year, month, day, 12, 0, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                    }, cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)).show()
+                }) { Text("Date: ${formatDate(date)}  ·  Change", color = Mint) }
+                OutlinedTextField(
+                    recipient,
+                    { if (it.length <= 100) recipient = it },
+                    label = { Text("Recipient") },
+                    singleLine = true,
+                    colors = fieldColors()
+                )
+                OutlinedTextField(
+                    feeText,
+                    { value -> if (value.matches(Regex("^\\d{0,9}(\\.\\d{0,2})?$"))) feeText = value },
+                    label = { Text("Transaction fee (KSh)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    colors = fieldColors()
+                )
+                OutlinedTextField(note, { if (it.length <= 80) note = it }, label = { Text("Note") }, singleLine = true, colors = fieldColors())
+                error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val value = amount.toDoubleOrNull()
+                if (value == null || value <= 0.0) error = "Enter a valid amount."
+                else onSave(
+                    expense.copy(
+                        amount = value,
+                        category = category,
+                        method = method,
+                        date = date,
+                        note = note.trim(),
+                        recipient = recipient.trim(),
+                        transactionFee = feeText.toDoubleOrNull() ?: 0.0
+                    )
+                )
+            }) { Text("Save changes", color = Mint, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
+    )
+
+    optionDialog?.let { type ->
+        AddOptionDialog(
+            title = if (type == "category") "Add a category" else "Add a payment method",
+            existing = if (type == "category") categories else methods,
+            onDismiss = { optionDialog = null },
+            onAdd = { name ->
+                if (type == "category") {
+                    onAddCategory(name)
+                    category = name
+                } else {
+                    onAddMethod(name)
+                    method = name
+                }
+                optionDialog = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun fieldColors() = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+    focusedTextColor = White,
+    unfocusedTextColor = White,
+    focusedBorderColor = Mint,
+    unfocusedBorderColor = Color(0xFF35423A),
+    focusedLabelColor = Mint,
+    unfocusedLabelColor = Muted,
+    cursorColor = Mint
+)
+
+@Composable
+private fun PixelCat(modifier: Modifier = Modifier, dark: Boolean) {
+    val fur = if (dark) Ink else if (LocalAppPalette.current.isDark) Color(0xFFF0F2E9) else Ink
+    val eye = if (dark) Mint else if (LocalAppPalette.current.isDark) Ink else Mint
+    Canvas(modifier = modifier.aspectRatio(1f)) {
+        val unit = size.minDimension / 10f
+        fun pixel(x: Int, y: Int, w: Int = 1, h: Int = 1, color: Color = fur) {
+            drawRect(color, androidx.compose.ui.geometry.Offset(x * unit, y * unit), androidx.compose.ui.geometry.Size(w * unit, h * unit))
+        }
+        pixel(1, 1, 3, 3)
+        pixel(6, 1, 3, 3)
+        pixel(2, 2, 6, 6)
+        pixel(1, 4, 8, 3)
+        pixel(3, 8, 4, 1)
+        pixel(3, 4, 1, 1, eye)
+        pixel(6, 4, 1, 1, eye)
+        pixel(4, 6, 2, 1, if (dark) Orange else Color(0xFFE88AC8))
+    }
+}
+
+@Composable
+private fun categoryColor(category: String): Color = when (category) {
+    "Food" -> Mint
+    "Transport" -> Color(0xFF79C6E8)
+    "Shopping" -> Color(0xFFE88AC8)
+    "Bills" -> Orange
+    "Health" -> Color(0xFFB29CFF)
+    "Airtime" -> Color(0xFF73D9C1)
+    "Home" -> Color(0xFFFFD16C)
+    else -> Color(0xFFB5C2BA)
+}
+
+private fun categoryMark(category: String): String = when (category) {
+    "Food" -> "F"
+    "Transport" -> "T"
+    "Shopping" -> "S"
+    "Bills" -> "B"
+    "Health" -> "H"
+    "Airtime" -> "A"
+    "Home" -> "⌂"
+    else -> "•"
+}
+
+private fun money(value: Double): String = DecimalFormat("#,##0.##").format(value)
+
+private fun decimalInput(value: Double): String = BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
+
+private fun formatDate(time: Long): String =
+    SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(Date(time))
+
+private fun startOfToday(): Long = Calendar.getInstance().apply {
+    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+private fun startOfWeek(): Long = Calendar.getInstance().apply {
+    firstDayOfWeek = Calendar.MONDAY
+    set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+private fun startOfMonth(): Long = Calendar.getInstance().apply {
+    set(Calendar.DAY_OF_MONTH, 1)
+    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
+private fun monthSortKey(time: Long): Int {
+    val calendar = Calendar.getInstance().apply { timeInMillis = time }
+    return calendar.get(Calendar.YEAR) * 12 + calendar.get(Calendar.MONTH)
+}
+
+private fun loadAccountBalances(context: Context): Map<String, Double> {
+    val raw = context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
+        .getString("account_balances", null) ?: return emptyMap()
+    return try {
+        val json = JSONObject(raw)
+        buildMap {
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = json.optDouble(key, Double.NaN)
+                if (value.isFinite()) put(key, value)
+            }
+        }
+    } catch (exception: JSONException) {
+        Log.e("PesaTrail", "Could not read locally saved account balances", exception)
+        emptyMap()
+    }
+}
+
+private fun saveAccountBalances(context: Context, balances: Map<String, Double>) {
+    val json = JSONObject()
+    balances.forEach { (method, balance) -> json.put(method, balance) }
+    context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
+        .edit()
+        .putString("account_balances", json.toString())
+        .apply()
+}
+
+private fun loadOptions(context: Context, key: String, defaults: List<String>): List<String> {
+    val raw = context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE).getString(key, null)
+        ?: return defaults
+    return try {
+        val json = JSONArray(raw)
+        (0 until json.length())
+            .mapNotNull { json.optString(it).trim().takeIf(String::isNotEmpty) }
+            .distinctBy { it.lowercase(Locale.ROOT) }
+    } catch (exception: JSONException) {
+        Log.e("PesaTrail", "Could not read locally saved $key", exception)
+        defaults
+    }
+}
+
+private fun saveOptions(context: Context, key: String, options: List<String>) {
+    val json = JSONArray()
+    options.forEach(json::put)
+    context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
+        .edit()
+        .putString(key, json.toString())
+        .apply()
+}
+
+private fun loadExpenses(context: Context): List<Expense> {
+    val raw = context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE).getString("expenses", null) ?: return emptyList()
+    return try {
+        val json = JSONArray(raw)
+        (0 until json.length()).mapNotNull { index ->
+            val item = json.optJSONObject(index) ?: return@mapNotNull null
+            Expense(
+                id = item.optString("id"),
+                amount = item.optDouble("amount", 0.0),
+                category = item.optString("category", "Other"),
+                method = item.optString("method", "Cash"),
+                date = item.optLong("date", System.currentTimeMillis()),
+                note = item.optString("note"),
+                recipient = item.optString("recipient"),
+                transactionFee = item.optDouble("transactionFee", 0.0)
+            )
+        }.filter { it.id.isNotBlank() && it.amount > 0.0 }
+    } catch (exception: JSONException) {
+        Log.e("PesaTrail", "Could not read locally saved expenses", exception)
+        emptyList()
+    }
+}
+
+private fun saveExpenses(context: Context, expenses: List<Expense>) {
+    val json = JSONArray()
+    expenses.forEach { expense ->
+        json.put(JSONObject().apply {
+            put("id", expense.id)
+            put("amount", expense.amount)
+            put("category", expense.category)
+            put("method", expense.method)
+            put("date", expense.date)
+            put("note", expense.note)
+            put("recipient", expense.recipient)
+            put("transactionFee", expense.transactionFee)
+        })
+    }
+    context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
+        .edit()
+        .putString("expenses", json.toString())
+        .apply()
+}
