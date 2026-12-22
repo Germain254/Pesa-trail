@@ -1542,6 +1542,8 @@ private fun DashboardScreen(
 @Composable
 private fun DailySpendingChart(expenses: List<Expense>) {
     val now = Calendar.getInstance()
+    val gridColor = Muted.copy(alpha = .15f)
+    val emptyColor = Muted.copy(alpha = .5f)
     val buckets = (29 downTo 0).map { offset ->
         val day = Calendar.getInstance().apply {
             timeInMillis = now.timeInMillis
@@ -1559,7 +1561,7 @@ private fun DailySpendingChart(expenses: List<Expense>) {
         val chartHeight = bottom - 8f
         for (i in 0..4) {
             val y = 8f + chartHeight * i / 4f
-            drawLine(Muted.copy(alpha = .15f), androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(size.width, y), 1f)
+            drawLine(gridColor, androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(size.width, y), 1f)
         }
         if (buckets.any { it > 0f }) {
             var previous: androidx.compose.ui.geometry.Offset? = null
@@ -1571,7 +1573,7 @@ private fun DailySpendingChart(expenses: List<Expense>) {
                 previous = point
             }
         } else {
-            drawLine(Muted.copy(alpha = .5f), androidx.compose.ui.geometry.Offset(left, bottom), androidx.compose.ui.geometry.Offset(size.width, bottom), 3f)
+            drawLine(emptyColor, androidx.compose.ui.geometry.Offset(left, bottom), androidx.compose.ui.geometry.Offset(size.width, bottom), 3f)
         }
     }
 }
@@ -1610,6 +1612,7 @@ private fun HistoryScreen(
     onDelete: (Expense) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    var typeFilter by remember { mutableStateOf("All") }
     var sortBy by remember { mutableStateOf("Recent") }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     val filtered = expenses.filter {
@@ -1624,26 +1627,42 @@ private fun HistoryScreen(
             else -> matching.sortedByDescending { it.date }
         }
     }
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Text("YOUR TRAIL", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
-        Text("Expense history", color = White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(14.dp))
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Search category, note or amount", color = Muted, fontSize = 13.sp) },
+            placeholder = { Text("Search...", color = Muted, fontSize = 16.sp) },
             leadingIcon = { Text("⌕", color = Mint, fontSize = 22.sp) },
             singleLine = true,
-            shape = RoundedCornerShape(15.dp),
+            shape = RoundedCornerShape(24.dp),
             colors = fieldColors()
         )
         Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text("SORT BY", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-            Spacer(Modifier.weight(1f))
+        Row(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(25.dp)).background(Panel).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            listOf("All", "Expense", "Income").forEach { type ->
+                Text(
+                    text = type,
+                    color = if (typeFilter == type) Ink else White,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(if (typeFilter == type) Mint else Color.Transparent)
+                        .clickable { typeFilter = type }
+                        .padding(top = 11.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    fontSize = 14.sp
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box {
-                SelectChip("$sortBy  ▾", selected = sortBy != "Recent", modifier = Modifier.widthIn(min = 132.dp)) {
+                SelectChip("▦  $sortBy", selected = sortBy != "Recent", modifier = Modifier.width(118.dp)) {
                     sortMenuExpanded = true
                 }
                 DropdownMenu(expanded = sortMenuExpanded, onDismissRequest = { sortMenuExpanded = false }) {
@@ -1658,6 +1677,8 @@ private fun HistoryScreen(
                     }
                 }
             }
+            SelectChip("△  Category", selected = false, modifier = Modifier.width(118.dp)) { sortBy = "Category"; sortMenuExpanded = false }
+            SelectChip("▣  Merchant", selected = false, modifier = Modifier.width(118.dp)) { sortBy = "Payment method"; sortMenuExpanded = false }
         }
         Spacer(Modifier.height(8.dp))
         if (filtered.isEmpty()) {
