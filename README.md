@@ -4,7 +4,7 @@ Pesa Trail is an Android app for tracking expenses and managing everyday finance
 
 ## Download
 
-[**Download the latest APK**](https://github.com/Germain254/Pesa-trail/releases/latest/download/pesa-trail.apk)
+[**Download the latest APK**](https://github.com/Germain254/Pesa-trail/releases/latest/download/app-debug.apk)
 
 To install it, download the APK on your Android device, open the downloaded file, and allow your browser or file manager to install apps when Android prompts you. The downloadable APK is a debug-signed build for direct testing; it is not distributed through Google Play.
 
