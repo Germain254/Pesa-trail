@@ -22,6 +22,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -58,21 +60,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -81,7 +77,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -94,10 +89,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.example.pesatrail.ui.theme.PesaTrailTheme
@@ -113,7 +111,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private data class AppPalette(
     val ink: Color,
@@ -194,7 +191,7 @@ private fun createPalette(darkMode: Boolean, theme: String): AppPalette {
     }
 }
 
-private data class Expense(
+internal data class Expense(
     val id: String,
     val amount: Double,
     val category: String,
@@ -205,9 +202,18 @@ private data class Expense(
     val transactionFee: Double = 0.0
 )
 
-private enum class Page { Dashboard, History, Budgets, Recurring, Add, Settings }
+private data class AccountTransaction(
+    val id: String,
+    val type: String,
+    val amount: Double,
+    val source: String?,
+    val destination: String?,
+    val date: Long
+)
 
-class MainActivity : ComponentActivity() {
+private enum class Page { Dashboard, History, Budgets, Loans, Add, Settings }
+
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -226,9 +232,17 @@ class MainActivity : ComponentActivity() {
 private fun PesaTrailApp(context: Context) {
     var expenses by remember { mutableStateOf(loadExpenses(context)) }
     var accountBalances by remember { mutableStateOf(loadAccountBalances(context)) }
+    var accountTransactions by remember { mutableStateOf(loadAccountTransactions(context)) }
+    var loans by remember { mutableStateOf(loadLoans(context)) }
+    var budgets by remember { mutableStateOf(loadBudgets(context)) }
     var categories by remember { mutableStateOf(loadOptions(context, "categories", defaultCategories)) }
     var methods by remember { mutableStateOf(loadOptions(context, "methods", defaultMethods)) }
     val preferences = remember { context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE) }
+    var appLockEnabled by remember { mutableStateOf(preferences.getBoolean("app_lock_enabled", false)) }
+    var biometricEnabled by remember { mutableStateOf(preferences.getBoolean("biometric_enabled", false)) }
+    var appPinConfigured by remember { mutableStateOf(preferences.getString("app_pin_hash", null) != null) }
+    var isAuthenticated by remember { mutableStateOf(!preferences.getBoolean("app_lock_enabled", false)) }
+    var biometricError by remember { mutableStateOf<String?>(null) }
     var darkMode by remember { mutableStateOf(preferences.getBoolean("dark_mode", true)) }
     var selectedTheme by remember {
         mutableStateOf(preferences.getString("color_theme", themeNames.first())?.takeIf { it in themeNames } ?: themeNames.first())
@@ -243,13 +257,20 @@ private fun PesaTrailApp(context: Context) {
     var backStack by remember { mutableStateOf(emptyList<Page>()) }
     var editing by remember { mutableStateOf<Expense?>(null) }
     var deleting by remember { mutableStateOf<Expense?>(null) }
+    var showingAddMoney by remember { mutableStateOf(false) }
+    var showingTransfer by remember { mutableStateOf(false) }
+    var budgetDialogOpen by remember { mutableStateOf(false) }
+    var editingBudget by remember { mutableStateOf<Budget?>(null) }
+    var loanDialogOpen by remember { mutableStateOf(false) }
+    var loanToRepay by remember { mutableStateOf<Loan?>(null) }
     var showSplash by remember { mutableStateOf(true) }
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    val coroutineScope = rememberCoroutineScope()
 
     DisposableEffect(context) {
         val activity = context as? ComponentActivity
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && preferences.getBoolean("app_lock_enabled", false)) {
+                isAuthenticated = false
+            }
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (preferences.getBoolean("daily_reminder_enabled", false)) {
                     val hour = preferences.getInt("daily_reminder_hour", 8)
@@ -271,9 +292,178 @@ private fun PesaTrailApp(context: Context) {
         showSplash = false
     }
 
+    LaunchedEffect(budgets, expenses) {
+        checkBudgetNotifications(context, budgets, expenses, System.currentTimeMillis())
+    }
+
     fun persist(updated: List<Expense>) {
         expenses = updated.sortedByDescending { it.date }
         saveExpenses(context, expenses)
+    }
+
+    fun saveBudget(budget: Budget) {
+        budgets = if (budgets.any { it.id == budget.id }) {
+            budgets.map { if (it.id == budget.id) budget else it }
+        } else {
+            listOf(budget) + budgets
+        }
+        saveBudgets(context, budgets)
+    }
+
+    fun deleteBudget(budget: Budget) {
+        budgets = budgets.filterNot { it.id == budget.id }
+        saveBudgets(context, budgets)
+    }
+
+    fun addAccount(name: String, startingBalance: Double): Boolean {
+        if ((methods + accountBalances.keys).any { it.equals(name, ignoreCase = true) }) return false
+        methods = methods + name
+        saveOptions(context, "methods", methods)
+        accountBalances = accountBalances + (name to startingBalance)
+        saveAccountBalances(context, accountBalances)
+        return true
+    }
+
+    fun lendMoney(person: String, amount: Double, account: String, dueAt: Long): Boolean {
+        val updatedBalances = accountBalancesAfterLending(accountBalances, account, amount) ?: return false
+        val now = System.currentTimeMillis()
+        val loan = Loan(UUID.randomUUID().toString(), person.trim(), amount, account, now, dueAt)
+        accountBalances = updatedBalances
+        saveAccountBalances(context, updatedBalances)
+        loans = listOf(loan) + loans
+        saveLoans(context, loans)
+        accountTransactions = listOf(
+            AccountTransaction(UUID.randomUUID().toString(), "loan_out", amount, account, person.trim(), now)
+        ) + accountTransactions
+        saveAccountTransactions(context, accountTransactions)
+        return true
+    }
+
+    fun recordLoanPayment(loanId: String, amount: Double, account: String): Boolean {
+        val existing = loans.firstOrNull { it.id == loanId } ?: return false
+        val updatedLoan = loanAfterRepayment(existing, amount, account, System.currentTimeMillis()) ?: return false
+        val updatedBalances = accountBalances + (account to ((accountBalances[account] ?: 0.0) + amount))
+        accountBalances = updatedBalances
+        saveAccountBalances(context, updatedBalances)
+        loans = loans.map { if (it.id == loanId) updatedLoan else it }
+        saveLoans(context, loans)
+        accountTransactions = listOf(
+            AccountTransaction(UUID.randomUUID().toString(), "loan_repayment", amount, existing.person, account, updatedLoan.repayments.last().date)
+        ) + accountTransactions
+        saveAccountTransactions(context, accountTransactions)
+        return true
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        appLockEnabled = enabled
+        preferences.edit().putBoolean("app_lock_enabled", enabled).apply()
+        if (!enabled) isAuthenticated = true
+    }
+
+    fun saveAppPin(pin: String, enableLock: Boolean) {
+        val credential = createPinCredential(pin)
+        val editor = preferences.edit()
+            .putString("app_pin_salt", credential.salt)
+            .putString("app_pin_hash", credential.hash)
+            .remove("app_pin_failed_attempts")
+            .remove("app_pin_lockout_until")
+        if (enableLock) editor.putBoolean("app_lock_enabled", true)
+        editor.apply()
+        appPinConfigured = true
+        if (enableLock) {
+            appLockEnabled = true
+            isAuthenticated = true
+        }
+    }
+
+    fun authenticateWithPin(pin: String): String? {
+        val now = System.currentTimeMillis()
+        val lockoutUntil = preferences.getLong("app_pin_lockout_until", 0L)
+        if (now < lockoutUntil) {
+            val seconds = ((lockoutUntil - now + 999) / 1000).coerceAtLeast(1)
+            return "Too many attempts. Try again in $seconds seconds."
+        }
+        val salt = preferences.getString("app_pin_salt", null)
+            ?: return "PIN data is unavailable. Reset app data to regain access."
+        val hash = preferences.getString("app_pin_hash", null)
+            ?: return "PIN data is unavailable. Reset app data to regain access."
+        if (verifyPin(pin, PinCredential(salt, hash))) {
+            preferences.edit()
+                .remove("app_pin_failed_attempts")
+                .remove("app_pin_lockout_until")
+                .apply()
+            isAuthenticated = true
+            return null
+        }
+        val failures = preferences.getInt("app_pin_failed_attempts", 0) + 1
+        if (failures >= 5) {
+            val blockedUntil = now + 30_000L
+            preferences.edit()
+                .putInt("app_pin_failed_attempts", 0)
+                .putLong("app_pin_lockout_until", blockedUntil)
+                .apply()
+            return "Too many attempts. Try again in 30 seconds."
+        }
+        preferences.edit().putInt("app_pin_failed_attempts", failures).apply()
+        return "Incorrect PIN. ${5 - failures} attempts remaining."
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        biometricEnabled = enabled
+        preferences.edit().putBoolean("biometric_enabled", enabled).apply()
+    }
+
+    val fragmentActivity = context as? FragmentActivity
+    val biometricManager = remember(context) { BiometricManager.from(context) }
+    val canAuthenticateBiometrically = biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+        BiometricManager.BIOMETRIC_SUCCESS
+    val promptInfo = remember {
+        BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock Pesa Trail")
+            .setSubtitle("Confirm your identity to continue")
+            .setNegativeButtonText("Cancel")
+            .build()
+    }
+    val biometricPrompt = remember(fragmentActivity) {
+        fragmentActivity?.let { activity ->
+            BiometricPrompt(
+                activity,
+                ContextCompat.getMainExecutor(context),
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        preferences.edit()
+                            .remove("app_pin_failed_attempts")
+                            .remove("app_pin_lockout_until")
+                            .apply()
+                        isAuthenticated = true
+                        biometricError = null
+                    }
+
+                    override fun onAuthenticationFailed() {
+                        biometricError = "Biometric not recognized. Try again or use your PIN."
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        if (
+                            errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                            errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                            errorCode != BiometricPrompt.ERROR_CANCELED
+                        ) {
+                            biometricError = errString.toString()
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    fun authenticateBiometrically() {
+        biometricError = null
+        if (!canAuthenticateBiometrically || biometricPrompt == null) {
+            biometricError = "Biometric unlock is unavailable. Use your PIN."
+        } else {
+            biometricPrompt.authenticate(promptInfo)
+        }
     }
 
     fun setAccountBalance(method: String, balance: Double) {
@@ -283,6 +473,25 @@ private fun PesaTrailApp(context: Context) {
 
     fun adjustAccountBalance(method: String, delta: Double) {
         setAccountBalance(method, (accountBalances[method] ?: 0.0) + delta)
+    }
+
+    fun addMoney(method: String, amount: Double) {
+        setAccountBalance(method, (accountBalances[method] ?: 0.0) + amount)
+        accountTransactions = listOf(
+            AccountTransaction(UUID.randomUUID().toString(), "deposit", amount, null, method, System.currentTimeMillis())
+        ) + accountTransactions
+        saveAccountTransactions(context, accountTransactions)
+    }
+
+    fun transferMoney(source: String, destination: String, amount: Double): Boolean {
+        val updatedBalances = accountBalancesAfterTransfer(accountBalances, source, destination, amount) ?: return false
+        accountBalances = updatedBalances
+        saveAccountBalances(context, updatedBalances)
+        accountTransactions = listOf(
+            AccountTransaction(UUID.randomUUID().toString(), "transfer", amount, source, destination, System.currentTimeMillis())
+        ) + accountTransactions
+        saveAccountTransactions(context, accountTransactions)
+        return true
     }
 
     fun addExpense(expense: Expense, reportedMpesaBalance: Double?) {
@@ -353,6 +562,16 @@ private fun PesaTrailApp(context: Context) {
         }
     }
 
+    val budgetNotificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            checkBudgetNotifications(context, budgets, expenses, System.currentTimeMillis())
+        } else {
+            Toast.makeText(context, "Allow notifications to receive budget warnings.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun setDailyReminderEnabled(enabled: Boolean) {
         if (!enabled) {
             dailyReminderEnabled = false
@@ -400,9 +619,7 @@ private fun PesaTrailApp(context: Context) {
     }
 
     fun goBack() {
-        if (drawerState.isOpen) {
-            coroutineScope.launch { drawerState.close() }
-        } else if (backStack.isNotEmpty()) {
+        if (backStack.isNotEmpty()) {
             page = backStack.last()
             backStack = backStack.dropLast(1)
         } else if (page != Page.Dashboard) {
@@ -410,8 +627,8 @@ private fun PesaTrailApp(context: Context) {
         }
     }
 
-    BackHandler(enabled = drawerState.isOpen || backStack.isNotEmpty() || page != Page.Dashboard) {
-        goBack()
+    BackHandler(enabled = (appLockEnabled && !isAuthenticated) || backStack.isNotEmpty() || page != Page.Dashboard) {
+        if (!appLockEnabled || isAuthenticated) goBack()
     }
 
     val palette = remember(darkMode, selectedTheme) { createPalette(darkMode, selectedTheme) }
@@ -433,6 +650,13 @@ private fun PesaTrailApp(context: Context) {
             Crossfade(targetState = showSplash, animationSpec = tween(450), label = "launch transition") { showingSplash ->
                 if (showingSplash) {
                     SplashScreen()
+                } else if (appLockEnabled && !isAuthenticated) {
+                    AppLockScreen(
+                        biometricEnabled = biometricEnabled && canAuthenticateBiometrically,
+                        biometricError = biometricError,
+                        onBiometric = ::authenticateBiometrically,
+                        onUnlockWithPin = ::authenticateWithPin
+                    )
                 } else {
                     Surface(modifier = Modifier.fillMaxSize(), color = Ink) {
                         Column(
@@ -457,7 +681,7 @@ private fun PesaTrailApp(context: Context) {
                                         Page.Dashboard -> "Home"
                                         Page.History -> "Activity"
                                         Page.Budgets -> "Budgets"
-                                        Page.Recurring -> "Recurring"
+                                        Page.Loans -> "Loans"
                                         Page.Add -> "Add expense"
                                         Page.Settings -> "Settings"
                                     },
@@ -476,15 +700,30 @@ private fun PesaTrailApp(context: Context) {
                                         expenses = expenses,
                                         accountBalances = accountBalances,
                                         methods = methods,
-                                        onHistory = { navigateTo(Page.History) }
+                                        accountTransactions = accountTransactions
                                     )
                                     Page.History -> HistoryScreen(
                                         expenses = expenses,
                                         onEdit = { editing = it },
                                         onDelete = { deleting = it }
                                     )
-                                    Page.Budgets -> BudgetsScreen(onNew = { navigateTo(Page.Settings) })
-                                    Page.Recurring -> RecurringScreen(onAdd = { navigateTo(Page.Add) })
+                                    Page.Budgets -> BudgetsScreen(
+                                        budgets = budgets,
+                                        expenses = expenses,
+                                        onAddBudget = {
+                                            editingBudget = null
+                                            budgetDialogOpen = true
+                                        },
+                                        onEditBudget = {
+                                            editingBudget = it
+                                            budgetDialogOpen = true
+                                        },
+                                        onDeleteBudget = ::deleteBudget
+                                    )
+                                    Page.Loans -> LoansScreen(
+                                        loans = loans,
+                                        onRepay = { loanToRepay = it }
+                                    )
                                     Page.Add -> AddExpenseScreen(
                                         categories = categories,
                                         methods = methods,
@@ -501,7 +740,15 @@ private fun PesaTrailApp(context: Context) {
                                         categories = categories,
                                         methods = methods,
                                         accountBalances = accountBalances,
+                                        onAddAccount = ::addAccount,
+                                        appLockEnabled = appLockEnabled,
+                                        appPinConfigured = appPinConfigured,
+                                        biometricEnabled = biometricEnabled,
+                                        biometricAvailable = canAuthenticateBiometrically,
                                         onSetAccountBalance = ::setAccountBalance,
+                                        onAppLockEnabledChange = ::setAppLockEnabled,
+                                        onSavePin = ::saveAppPin,
+                                        onBiometricEnabledChange = ::setBiometricEnabled,
                                         reminderEnabled = dailyReminderEnabled,
                                         reminderHour = reminderHour,
                                         reminderMinute = reminderMinute,
@@ -526,13 +773,21 @@ private fun PesaTrailApp(context: Context) {
                             BottomAppShell(
                                 page = page,
                                 onNavigate = ::navigateTo,
-                                onAdd = { navigateTo(Page.Add) }
+                                onAdd = { navigateTo(Page.Add) },
+                                onAddMoney = { showingAddMoney = true },
+                                onTransfer = { showingTransfer = true },
+                                onNewBudget = {
+                                    editingBudget = null
+                                    budgetDialogOpen = true
+                                },
+                                onNewLoan = { loanDialogOpen = true }
                             )
                         }
                     }
                 }
             }
 
+            if (!appLockEnabled || isAuthenticated) {
             editing?.let { expense ->
                 ExpenseEditDialog(
                     expense = expense,
@@ -563,8 +818,212 @@ private fun PesaTrailApp(context: Context) {
                     }
                 )
             }
+            if (showingAddMoney) {
+                AddMoneyDialog(
+                    accounts = (methods + accountBalances.keys).distinct(),
+                    onDismiss = { showingAddMoney = false },
+                    onSave = { account, amount ->
+                        addMoney(account, amount)
+                        showingAddMoney = false
+                    }
+                )
+            }
+            if (showingTransfer) {
+                TransferMoneyDialog(
+                    accounts = (methods + accountBalances.keys).distinct(),
+                    accountBalances = accountBalances,
+                    onDismiss = { showingTransfer = false },
+                    onSave = { source, destination, amount ->
+                        if (transferMoney(source, destination, amount)) {
+                            showingTransfer = false
+                        } else {
+                            Toast.makeText(context, "Transfer could not be completed. Check the source balance.", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                )
+            }
+            if (budgetDialogOpen) {
+                BudgetEditDialog(
+                    categories = categories,
+                    budget = editingBudget,
+                    existingBudgets = budgets,
+                    onDismiss = { budgetDialogOpen = false },
+                    onSave = { updated ->
+                        saveBudget(updated)
+                        budgetDialogOpen = false
+                        if (
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            budgetNotificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                )
+            }
+            if (loanDialogOpen) {
+                LendMoneyDialog(
+                    accounts = (methods + accountBalances.keys).distinct(),
+                    accountBalances = accountBalances,
+                    onDismiss = { loanDialogOpen = false },
+                    onSave = { person, amount, account, dueAt ->
+                        val saved = lendMoney(person, amount, account, dueAt)
+                        if (saved) loanDialogOpen = false
+                        saved
+                    }
+                )
+            }
+            loanToRepay?.let { loan ->
+                LoanRepaymentDialog(
+                    loan = loan,
+                    accounts = (methods + accountBalances.keys).distinct(),
+                    onDismiss = { loanToRepay = null },
+                    onSave = { account, amount ->
+                        val saved = recordLoanPayment(loan.id, amount, account)
+                        if (saved) loanToRepay = null
+                        saved
+                    }
+                )
+            }
+            }
         }
     }
+}
+
+@Composable
+private fun AppLockScreen(
+    biometricEnabled: Boolean,
+    biometricError: String?,
+    onBiometric: () -> Unit,
+    onUnlockWithPin: (String) -> String?
+) {
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(biometricEnabled) {
+        if (biometricEnabled) onBiometric()
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Ink
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text("Pesa Trail", color = White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text("Unlock to continue", color = Muted, fontSize = 14.sp)
+            Spacer(Modifier.height(28.dp))
+            OutlinedTextField(
+                value = pin,
+                onValueChange = {
+                    if (it.matches(Regex("^\\d{0,8}$"))) {
+                        pin = it
+                        error = null
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("App PIN") },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                singleLine = true,
+                colors = fieldColors()
+            )
+            error?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = Color(0xFFFF7777), fontSize = 12.sp)
+            }
+            biometricError?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, color = Color(0xFFFFB45C), fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = {
+                    error = onUnlockWithPin(pin)
+                    if (error == null) pin = ""
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Mint, contentColor = Ink),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Text("Unlock with PIN", fontWeight = FontWeight.Bold)
+            }
+            if (biometricEnabled) {
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = onBiometric) {
+                    Text("Try biometric again", color = Mint)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinSetupDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var pin by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelRaised,
+        title = { Text(title, color = White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Choose a 4–8 digit PIN. You can use it whenever biometric unlock is unavailable.", color = Muted, fontSize = 12.sp)
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = {
+                        if (it.matches(Regex("^\\d{0,8}$"))) {
+                            pin = it
+                            error = null
+                        }
+                    },
+                    label = { Text("New PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    colors = fieldColors()
+                )
+                OutlinedTextField(
+                    value = confirmation,
+                    onValueChange = {
+                        if (it.matches(Regex("^\\d{0,8}$"))) {
+                            confirmation = it
+                            error = null
+                        }
+                    },
+                    label = { Text("Confirm PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    colors = fieldColors()
+                )
+                error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                when {
+                    !pin.matches(Regex("^\\d{4,8}$")) -> error = "PIN must contain 4 to 8 digits."
+                    pin != confirmation -> error = "PINs do not match."
+                    else -> onSave(pin)
+                }
+            }) { Text("Save PIN", color = Mint, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
+    )
 }
 
 @Composable
@@ -601,6 +1060,11 @@ private fun SettingsScreen(
     categories: List<String>,
     methods: List<String>,
     accountBalances: Map<String, Double>,
+    onAddAccount: (String, Double) -> Boolean,
+    appLockEnabled: Boolean,
+    appPinConfigured: Boolean,
+    biometricEnabled: Boolean,
+    biometricAvailable: Boolean,
     reminderEnabled: Boolean,
     reminderHour: Int,
     reminderMinute: Int,
@@ -608,6 +1072,9 @@ private fun SettingsScreen(
     onDarkModeChange: (Boolean) -> Unit,
     onThemeChange: (String) -> Unit,
     onSetAccountBalance: (String, Double) -> Unit,
+    onAppLockEnabledChange: (Boolean) -> Unit,
+    onSavePin: (String, Boolean) -> Unit,
+    onBiometricEnabledChange: (Boolean) -> Unit,
     onReminderEnabledChange: (Boolean) -> Unit,
     onReminderTimeChange: (Int, Int) -> Unit,
     onAddCategory: (String) -> Unit,
@@ -618,6 +1085,9 @@ private fun SettingsScreen(
     var pendingRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
     var addingOption by remember { mutableStateOf<String?>(null) }
     var editingAccount by remember { mutableStateOf<String?>(null) }
+    var addingAccount by remember { mutableStateOf(false) }
+    var showPinDialog by remember { mutableStateOf(false) }
+    var enableLockAfterPin by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val accountMethods = (methods + accountBalances.keys).distinct()
     Column(
@@ -645,7 +1115,52 @@ private fun SettingsScreen(
         Spacer(Modifier.height(14.dp))
         Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                Text("Accounts", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("App lock", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(Modifier.height(5.dp))
+                Text("Protect Pesa Trail with a PIN and optional biometric unlock.", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Require authentication", color = White, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = appLockEnabled,
+                        onCheckedChange = { enabled ->
+                            if (!enabled) {
+                                onAppLockEnabledChange(false)
+                            } else if (appPinConfigured) {
+                                onAppLockEnabledChange(true)
+                            } else {
+                                enableLockAfterPin = true
+                                showPinDialog = true
+                            }
+                        }
+                    )
+                }
+                if (appLockEnabled) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Use biometric unlock", color = White, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = biometricEnabled,
+                            enabled = biometricAvailable || biometricEnabled,
+                            onCheckedChange = onBiometricEnabledChange
+                        )
+                    }
+                    if (!biometricAvailable) {
+                        Text("Enroll a strong biometric on this device to enable it.", color = Muted, fontSize = 11.sp)
+                    }
+                    TextButton(onClick = {
+                        enableLockAfterPin = false
+                        showPinDialog = true
+                    }) { Text("Change app PIN", color = Mint) }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Accounts", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { addingAccount = true }) { Text("+ Add account", color = Mint) }
+                }
                 Spacer(Modifier.height(5.dp))
                 Text("Set a starting balance; expenses and fees update it automatically.", color = Muted, fontSize = 12.sp)
                 Spacer(Modifier.height(10.dp))
@@ -806,6 +1321,31 @@ private fun SettingsScreen(
             }
         )
     }
+
+    if (addingAccount) {
+        AddAccountDialog(
+            existingAccounts = accountMethods,
+            onDismiss = { addingAccount = false },
+            onSave = { name, startingBalance ->
+                val added = onAddAccount(name, startingBalance)
+                if (added) {
+                    addingAccount = false
+                }
+                added
+            }
+        )
+    }
+
+    if (showPinDialog) {
+        PinSetupDialog(
+            title = if (appPinConfigured) "Set a new PIN" else "Create an app PIN",
+            onDismiss = { showPinDialog = false },
+            onSave = { pin ->
+                onSavePin(pin, enableLockAfterPin)
+                showPinDialog = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -852,6 +1392,207 @@ private fun AccountBalanceDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
     )
+}
+
+@Composable
+private fun AddAccountDialog(
+    existingAccounts: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (String, Double) -> Boolean
+) {
+    var name by remember { mutableStateOf("") }
+    var balanceText by remember { mutableStateOf("0") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelRaised,
+        title = { Text("Add account", color = White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("This account can be used for expenses, transfers, and lending.", color = Muted, fontSize = 12.sp)
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        if (it.length <= 24) {
+                            name = it
+                            error = null
+                        }
+                    },
+                    label = { Text("Account name") },
+                    singleLine = true,
+                    colors = fieldColors()
+                )
+                OutlinedTextField(
+                    value = balanceText,
+                    onValueChange = {
+                        if (it.matches(Regex("^\\d{0,10}(\\.\\d{0,2})?$"))) {
+                            balanceText = it
+                            error = null
+                        }
+                    },
+                    label = { Text("Starting balance (KES)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    colors = fieldColors()
+                )
+                error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val accountName = name.trim()
+                val startingBalance = balanceText.toDoubleOrNull()
+                when {
+                    accountName.isBlank() -> error = "Enter an account name."
+                    existingAccounts.any { it.equals(accountName, ignoreCase = true) } -> error = "An account with that name already exists."
+                    startingBalance == null || !startingBalance.isFinite() || startingBalance < 0.0 -> error = "Enter a valid starting balance."
+                    !onSave(accountName, startingBalance) -> error = "Couldn't add the account. Check that the name is unique."
+                }
+            }) { Text("Add account", color = Mint, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
+    )
+}
+
+@Composable
+private fun AddMoneyDialog(
+    accounts: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (String, Double) -> Unit
+) {
+    var account by remember(accounts) { mutableStateOf(accounts.firstOrNull().orEmpty()) }
+    var amountText by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelRaised,
+        title = { Text("Add money", color = White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (accounts.isEmpty()) {
+                    Text("Add a payment method in Settings before funding an account.", color = Muted)
+                } else {
+                    AccountPicker("To account", account, accounts) { account = it }
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = {
+                            if (it.matches(Regex("^\\d{0,10}(\\.\\d{0,2})?$"))) {
+                                amountText = it
+                                error = null
+                            }
+                        },
+                        label = { Text("Amount (KES)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = fieldColors()
+                    )
+                    error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = accounts.isNotEmpty(),
+                onClick = {
+                    val amount = amountText.toDoubleOrNull()
+                    if (account.isBlank()) error = "Choose an account."
+                    else if (amount == null || !amount.isFinite() || amount <= 0.0) error = "Enter an amount greater than zero."
+                    else onSave(account, amount)
+                }
+            ) { Text("Add money", color = Mint, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
+    )
+}
+
+@Composable
+private fun TransferMoneyDialog(
+    accounts: List<String>,
+    accountBalances: Map<String, Double>,
+    onDismiss: () -> Unit,
+    onSave: (String, String, Double) -> Unit
+) {
+    var source by remember(accounts) { mutableStateOf(accounts.firstOrNull().orEmpty()) }
+    var destination by remember(accounts) { mutableStateOf(accounts.getOrNull(1).orEmpty()) }
+    var amountText by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelRaised,
+        title = { Text("Transfer money", color = White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (accounts.size < 2) {
+                    Text("You need at least two accounts to make a transfer.", color = Muted)
+                } else {
+                    AccountPicker("From account", source, accounts) { source = it; error = null }
+                    Text("Available: KES ${money(accountBalances[source] ?: 0.0)}", color = Muted, fontSize = 12.sp)
+                    AccountPicker("To account", destination, accounts.filterNot { it == source }) {
+                        destination = it
+                        error = null
+                    }
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = {
+                            if (it.matches(Regex("^\\d{0,10}(\\.\\d{0,2})?$"))) {
+                                amountText = it
+                                error = null
+                            }
+                        },
+                        label = { Text("Amount (KES)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = fieldColors()
+                    )
+                    error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = accounts.size >= 2,
+                onClick = {
+                    val amount = amountText.toDoubleOrNull()
+                    when {
+                        source == destination -> error = "Choose two different accounts."
+                        amount == null || !amount.isFinite() || amount <= 0.0 -> error = "Enter an amount greater than zero."
+                        amount > (accountBalances[source] ?: 0.0) -> error = "The source account does not have enough money."
+                        else -> onSave(source, destination, amount)
+                    }
+                }
+            ) { Text("Transfer", color = Mint, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
+    )
+}
+
+@Composable
+private fun AccountPicker(
+    label: String,
+    selected: String,
+    accounts: List<String>,
+    onSelect: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, color = Muted, fontSize = 12.sp)
+        Box {
+            SelectChip(selected.ifBlank { "Choose account" } + "  ▾", selected = false, modifier = Modifier.fillMaxWidth()) {
+                expanded = true
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                accounts.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = {
+                            onSelect(option)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -938,8 +1679,9 @@ private fun AddExpenseScreen(
             .padding(bottom = 78.dp)
             .verticalScroll(rememberScrollState())
     ) {
-        Text("NEW EXPENSE", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
-        Text("Where did it go?", color = White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("TRACK YOUR SPENDING", color = Mint, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
+        Text("Add an expense", color = White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("Enter the amount, category, and account used.", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(12.dp))
         Card(colors = CardDefaults.cardColors(containerColor = PanelRaised), shape = RoundedCornerShape(15.dp)) {
             Row(
@@ -964,9 +1706,9 @@ private fun AddExpenseScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
-                Text("AMOUNT", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Text("EXPENSE AMOUNT", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 5.dp, bottom = 13.dp)) {
-                    Text("KSh", color = Mint, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("KES", color = Mint, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.width(10.dp))
                     BasicTextField(
                         value = amount,
@@ -976,6 +1718,7 @@ private fun AddExpenseScreen(
                                 error = null
                             }
                         },
+                        modifier = Modifier.weight(1f),
                         textStyle = MaterialTheme.typography.headlineLarge.copy(color = White, fontWeight = FontWeight.Bold),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -987,89 +1730,139 @@ private fun AddExpenseScreen(
                         }
                     )
                 }
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(100, 200, 500, 1000).forEach { quick ->
-                        QuickAmount("＋${quick}") { amount = quick.toString() }
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("QUICK AMOUNTS · KES", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(100, 200, 500, 1000).forEach { quick ->
+                            QuickAmount("+${quick}") {
+                                amount = quick.toString()
+                                error = null
+                            }
+                        }
                     }
                 }
             }
         }
         Spacer(Modifier.height(17.dp))
-        FieldLabel("CATEGORY")
-        ChipGrid(items = categories, selected = category, onSelect = { category = it })
-        Spacer(Modifier.height(7.dp))
-        AddOptionPill("Add category") { optionDialog = "category" }
-        Spacer(Modifier.height(14.dp))
-        FieldLabel("PAID WITH")
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-        ) {
-            if (method.isNotBlank() && method !in methods) {
-                SelectChip("$method · pasted", selected = true, modifier = Modifier.width(145.dp)) { }
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(15.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Expense category", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Used for reports and budgets", color = Muted, fontSize = 11.sp)
+                    }
+                    TextButton(onClick = { optionDialog = "category" }) { Text("+ Add", color = Mint) }
+                }
+                Spacer(Modifier.height(10.dp))
+                if (categories.isEmpty()) {
+                    Text("Add a category to continue.", color = Muted, fontSize = 12.sp)
+                } else {
+                    ChipGrid(items = categories, selected = category, onSelect = { category = it })
+                }
             }
-            methods.forEach { item ->
-                SelectChip(item, selected = method == item, modifier = Modifier.width(104.dp)) { method = item }
-            }
-            AddOptionPill("Add method") { optionDialog = "method" }
         }
         Spacer(Modifier.height(14.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FieldLabel("DATE")
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = {
-                val cal = Calendar.getInstance().apply { timeInMillis = date }
-                DatePickerDialog(
-                    context,
-                    { _, year, month, day ->
-                        val chosen = Calendar.getInstance().apply {
-                            set(year, month, day, 12, 0, 0)
-                            set(Calendar.MILLISECOND, 0)
-                        }
-                        date = chosen.timeInMillis
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(15.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Paid from account", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("This account balance will be reduced", color = Muted, fontSize = 11.sp)
+                    }
+                    TextButton(onClick = { optionDialog = "method" }) { Text("+ Add", color = Mint) }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                ) {
+                    if (method.isNotBlank() && method !in methods) {
+                        SelectChip("$method · pasted", selected = true, modifier = Modifier.width(145.dp)) { }
+                    }
+                    methods.forEach { item ->
+                        SelectChip(item, selected = method == item, modifier = Modifier.width(104.dp)) { method = item }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(15.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Text("Transaction details", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Date", color = White, fontSize = 13.sp)
+                        Text("When the expense happened", color = Muted, fontSize = 10.sp)
+                    }
+                    TextButton(onClick = {
+                        val cal = Calendar.getInstance().apply { timeInMillis = date }
+                        DatePickerDialog(
+                            context,
+                            { _, year, month, day ->
+                                val chosen = Calendar.getInstance().apply {
+                                    set(year, month, day, 12, 0, 0)
+                                    set(Calendar.MILLISECOND, 0)
+                                }
+                                date = chosen.timeInMillis
+                            },
+                            cal.get(Calendar.YEAR),
+                            cal.get(Calendar.MONTH),
+                            cal.get(Calendar.DAY_OF_MONTH)
+                        ).show()
+                    }) {
+                        Text("▦  ${formatDate(date)}", color = Mint, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                OutlinedTextField(
+                    value = recipient,
+                    onValueChange = { if (it.length <= 100) recipient = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Merchant or recipient (optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors()
+                )
+                OutlinedTextField(
+                    value = feeText,
+                    onValueChange = { input ->
+                        if (input.matches(Regex("^\\d{0,9}(\\.\\d{0,2})?$"))) feeText = input
                     },
-                    cal.get(Calendar.YEAR),
-                    cal.get(Calendar.MONTH),
-                    cal.get(Calendar.DAY_OF_MONTH)
-                ).show()
-            }) {
-                Text("▦  ${formatDate(date)}", color = White, fontWeight = FontWeight.SemiBold)
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Transaction fee (KES)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors()
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { if (it.length <= 80) note = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Note (optional)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = fieldColors()
+                )
             }
         }
-        OutlinedTextField(
-            value = recipient,
-            onValueChange = { if (it.length <= 100) recipient = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Recipient (optional)", color = Muted) },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = fieldColors()
-        )
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = feeText,
-            onValueChange = { input ->
-                if (input.matches(Regex("^\\d{0,9}(\\.\\d{0,2})?$"))) feeText = input
-            },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Transaction fee (KSh)") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = fieldColors()
-        )
-        OutlinedTextField(
-            value = note,
-            onValueChange = { if (it.length <= 80) note = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Add a note (optional)", color = Muted) },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = fieldColors()
-        )
+        Spacer(Modifier.height(12.dp))
+        val amountNumber = amount.toDoubleOrNull() ?: 0.0
+        val feeNumber = feeText.toDoubleOrNull() ?: 0.0
+        Card(colors = CardDefaults.cardColors(containerColor = PanelRaised), shape = RoundedCornerShape(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Total account impact", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text("KES ${money(amountNumber + feeNumber)}", color = White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+        }
         Spacer(Modifier.height(12.dp))
         error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp)) }
         Button(
@@ -1305,56 +2098,68 @@ private fun SelectChip(label: String, selected: Boolean, modifier: Modifier = Mo
 private fun BottomAppShell(
     page: Page,
     onNavigate: (Page) -> Unit,
-    onAdd: () -> Unit
+    onAdd: () -> Unit,
+    onAddMoney: () -> Unit,
+    onTransfer: () -> Unit,
+    onNewBudget: () -> Unit,
+    onNewLoan: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        if (page == Page.Dashboard || page == Page.History) {
+        if (page == Page.Dashboard) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 22.dp, end = 18.dp, bottom = 8.dp),
+                    .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                listOf(
+                    Triple("+ Expense", onAdd, if (LocalAppPalette.current.isDark) Color.White else Mint),
+                    Triple("↔ Transfer", onTransfer, Panel),
+                    Triple("+ Money", onAddMoney, Panel)
+                ).forEach { (label, action, color) ->
+                    Button(
+                        onClick = action,
+                        modifier = Modifier.weight(1f).height(54.dp),
+                        shape = RoundedCornerShape(28.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = if (color == Panel) White else Ink),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)
+                    ) {
+                        Text(label, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
+                    }
+                }
+            }
+        } else if (page == Page.History) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Button(
                     onClick = onAdd,
-                    modifier = Modifier.weight(1f).height(58.dp),
-                    shape = RoundedCornerShape(30.dp),
+                    modifier = Modifier.weight(1f).height(54.dp),
+                    shape = RoundedCornerShape(28.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = if (LocalAppPalette.current.isDark) Color.White else Mint, contentColor = Ink)
-                ) {
-                    Text(if (page == Page.Dashboard) "＋  Transfer" else "＋  Add", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(58.dp)
-                        .clip(RoundedCornerShape(30.dp))
-                        .background(Panel)
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { /* Voice entry reserved for a future integration. */ }, modifier = Modifier.weight(1f)) {
-                        Text("◉", color = White, fontSize = 25.sp)
-                    }
-                    Box(Modifier.width(1.dp).height(30.dp).background(Muted.copy(alpha = .45f)))
-                    IconButton(onClick = onAdd, modifier = Modifier.weight(1f)) {
-                        Text("+", color = White, fontSize = 28.sp)
-                    }
-                }
+                ) { Text("+ Expense", fontWeight = FontWeight.Bold) }
+                Button(
+                    onClick = onAddMoney,
+                    modifier = Modifier.weight(1f).height(54.dp),
+                    shape = RoundedCornerShape(28.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Panel, contentColor = White)
+                ) { Text("+ Add money", fontWeight = FontWeight.Medium) }
             }
-        } else if (page == Page.Budgets || page == Page.Recurring) {
+        } else if (page == Page.Budgets || page == Page.Loans) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.End
             ) {
                 Button(
-                    onClick = onAdd,
+                    onClick = if (page == Page.Budgets) onNewBudget else onNewLoan,
                     modifier = Modifier.height(58.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = PanelRaised, contentColor = White)
                 ) {
                     Text("+", fontSize = 24.sp)
                     Spacer(Modifier.width(10.dp))
-                    Text(if (page == Page.Budgets) "New" else "Add", fontSize = 16.sp)
+                    Text(if (page == Page.Budgets) "New budget" else "Lend money", fontSize = 16.sp)
                 }
             }
         }
@@ -1370,7 +2175,7 @@ private fun BottomAppShell(
                 Page.Dashboard to ("▦" to "Home"),
                 Page.History to ("↕" to "Activity"),
                 Page.Budgets to ("▣" to "Budgets"),
-                Page.Recurring to ("⇄" to "Recurring")
+                Page.Loans to ("↗" to "Loans")
             ).forEach { (target, item) ->
                 val selected = page == target
                 Column(
@@ -1391,45 +2196,452 @@ private fun BottomAppShell(
 }
 
 @Composable
-private fun BudgetsScreen(onNew: () -> Unit) {
-    Box(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("▦+", color = Muted, fontSize = 64.sp, lineHeight = 58.sp)
-            Spacer(Modifier.height(24.dp))
-            Text("No budgets set", color = White, fontSize = 21.sp)
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Set a weekly or monthly limit on one or more categories to track spending.",
-                color = Muted,
-                fontSize = 14.sp,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
+private fun BudgetsScreen(
+    budgets: List<Budget>,
+    expenses: List<Expense>,
+    onAddBudget: () -> Unit,
+    onEditBudget: (Budget) -> Unit,
+    onDeleteBudget: (Budget) -> Unit
+) {
+    val today = startOfToday()
+    val usageById = remember(budgets, expenses, today) {
+        budgets.associate { budget -> budget.id to budgetUsage(budget, expenses, System.currentTimeMillis()) }
+    }
+    if (budgets.isEmpty()) {
+        Box(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("▦+", color = Muted, fontSize = 64.sp, lineHeight = 58.sp)
+                Spacer(Modifier.height(24.dp))
+                Text("No budgets set", color = White, fontSize = 21.sp)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Create daily, weekly, monthly, or yearly limits and track spending by category.",
+                    color = Muted,
+                    fontSize = 14.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+            }
+        }
+    } else {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Text("Your category limits", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp))
+            }
+            items(budgets, key = { it.id }) { budget ->
+                val used = usageById[budget.id] ?: 0.0
+                val progress = (used / budget.limit).toFloat().coerceIn(0f, 1f)
+                val warning = used >= budget.limit
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { onEditBudget(budget) },
+                    colors = CardDefaults.cardColors(containerColor = Panel),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(budget.category, color = White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${budget.period.label} budget", color = Muted, fontSize = 12.sp)
+                            }
+                            IconButton(onClick = { onDeleteBudget(budget) }) {
+                                Text("×", color = Muted, fontSize = 22.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("KES ${money(used)} used", color = if (warning) Color(0xFFFF8585) else White, fontSize = 14.sp)
+                            Spacer(Modifier.weight(1f))
+                            Text("of KES ${money(budget.limit)}", color = Muted, fontSize = 13.sp)
+                        }
+                        Spacer(Modifier.height(9.dp))
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(PanelRaised)
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth(progress).height(8.dp).clip(CircleShape)
+                                    .background(if (warning) Color(0xFFFF7777) else Mint)
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            if (warning) "Over budget by KES ${money(used - budget.limit)}"
+                            else "KES ${money(budget.limit - used)} remaining · ${(progress * 100).toInt()}%",
+                            color = if (warning) Color(0xFFFF8585) else Muted,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun RecurringScreen(onAdd: () -> Unit) {
-    Box(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("↻", color = Muted, fontSize = 58.sp)
-            Spacer(Modifier.height(20.dp))
-            Text("No recurring entries", color = White, fontSize = 21.sp)
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Add regular expenses so Pesa Trail can keep them visible.",
-                color = Muted,
-                fontSize = 14.sp,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
+private fun BudgetEditDialog(
+    categories: List<String>,
+    budget: Budget?,
+    existingBudgets: List<Budget>,
+    onDismiss: () -> Unit,
+    onSave: (Budget) -> Unit
+) {
+    val selectableCategories = (categories + listOfNotNull(budget?.category)).distinct()
+    var category by remember(budget?.id) { mutableStateOf(budget?.category ?: categories.firstOrNull().orEmpty()) }
+    var period by remember(budget?.id) { mutableStateOf(budget?.period ?: BudgetPeriod.Monthly) }
+    var limitText by remember(budget?.id) { mutableStateOf(budget?.limit?.let(::decimalInput).orEmpty()) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelRaised,
+        title = { Text(if (budget == null) "New budget" else "Edit budget", color = White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (selectableCategories.isEmpty()) {
+                    Text("Add an expense category in Settings before creating a budget.", color = Muted)
+                } else {
+                    Text("CATEGORY", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        selectableCategories.forEach { option ->
+                            SelectChip(option, category == option, modifier = Modifier.widthIn(min = 82.dp)) {
+                                category = option
+                                error = null
+                            }
+                        }
+                    }
+                    Text("PERIOD", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        BudgetPeriod.values().forEach { option ->
+                            SelectChip(option.label, period == option, modifier = Modifier.widthIn(min = 76.dp)) {
+                                period = option
+                                error = null
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = limitText,
+                        onValueChange = {
+                            if (it.matches(Regex("^\\d{0,10}(\\.\\d{0,2})?$"))) {
+                                limitText = it
+                                error = null
+                            }
+                        },
+                        label = { Text("Limit (KES)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = fieldColors()
+                    )
+                    error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = selectableCategories.isNotEmpty(),
+                onClick = {
+                    val limit = limitText.toDoubleOrNull()
+                    if (category !in selectableCategories) error = "Choose a category."
+                    else if (limit == null || !limit.isFinite() || limit <= 0.0) error = "Enter a limit greater than zero."
+                    else if (existingBudgets.any { it.id != budget?.id && it.category == category && it.period == period }) {
+                        error = "A ${period.label.lowercase()} budget already exists for $category."
+                    } else onSave(Budget(budget?.id ?: UUID.randomUUID().toString(), category, period, limit))
+                }
+            ) { Text("Save budget", color = Mint, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
+    )
+}
+
+@Composable
+private fun LoansScreen(
+    loans: List<Loan>,
+    onRepay: (Loan) -> Unit
+) {
+    var selectedTab by remember { mutableStateOf("Owed to you") }
+    val activeLoans = loans.filter { loanOutstanding(it) > 0.005 }.sortedBy { it.dueAt }
+    val paidLoans = loans.filter { loanOutstanding(it) <= 0.005 }
+        .sortedByDescending { it.repayments.lastOrNull()?.date ?: it.lentAt }
+    val visibleLoans = if (selectedTab == "Paid") paidLoans else activeLoans
+
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Total still owed", color = Muted, fontSize = 12.sp)
+                    Text("KES ${money(activeLoans.sumOf { loanOutstanding(it) })}", color = White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                }
+                Text("${activeLoans.size} active", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Panel).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf("Owed to you", "Paid").forEach { tab ->
+                Text(
+                    tab,
+                    color = if (selectedTab == tab) Ink else White,
+                    modifier = Modifier.weight(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (selectedTab == tab) Mint else Color.Transparent)
+                        .clickable { selectedTab = tab }
+                        .padding(vertical = 11.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        if (visibleLoans.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                EmptyState(
+                    if (selectedTab == "Paid") "No paid loans yet" else "No one owes you yet",
+                    if (selectedTab == "Paid") "Loans move here once they're fully repaid." else "Lend money to someone to track the amount and expected payback date."
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 10.dp)
+            ) {
+                items(visibleLoans, key = { it.id }) { loan ->
+                    LoanCard(loan, isPaid = selectedTab == "Paid", onRepay = { onRepay(loan) })
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun LoanCard(loan: Loan, isPaid: Boolean, onRepay: () -> Unit) {
+    val outstanding = loanOutstanding(loan)
+    val paidAmount = loan.amount - outstanding
+    val overdue = !isPaid && loan.dueAt < startOfToday()
+    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(loan.person, color = White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Lent from ${loan.lentFrom}", color = Muted, fontSize = 12.sp)
+                }
+                Text(
+                    if (isPaid) "PAID" else if (overdue) "OVERDUE" else "ACTIVE",
+                    color = if (isPaid) Mint else if (overdue) Color(0xFFFF8585) else Muted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.height(13.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(if (isPaid) "Repaid in full" else "Still owed", color = Muted, fontSize = 11.sp)
+                    Text("KES ${money(outstanding)}", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("Original loan", color = Muted, fontSize = 11.sp)
+                    Text("KES ${money(loan.amount)}", color = White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (isPaid) {
+                Text(
+                    "Paid in full on ${formatLongDate(loan.repayments.lastOrNull()?.date ?: loan.dueAt)}",
+                    color = Mint,
+                    fontSize = 12.sp
+                )
+            } else {
+                Text(
+                    "Expected by ${formatLongDate(loan.dueAt)}",
+                    color = if (overdue) Color(0xFFFF8585) else Muted,
+                    fontSize = 12.sp
+                )
+            }
+            Text(
+                "KES ${money(paidAmount)} repaid · ${loan.repayments.size} payment${if (loan.repayments.size == 1) "" else "s"}",
+                color = Muted,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            loan.repayments.lastOrNull()?.let { repayment ->
+                Text(
+                    "Latest payment: KES ${money(repayment.amount)} into ${repayment.account}",
+                    color = Muted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+            if (!isPaid) {
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onRepay,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = PanelRaised, contentColor = White)
+                ) { Text("Record repayment", fontWeight = FontWeight.SemiBold) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LendMoneyDialog(
+    accounts: List<String>,
+    accountBalances: Map<String, Double>,
+    onDismiss: () -> Unit,
+    onSave: (String, Double, String, Long) -> Boolean
+) {
+    var person by remember { mutableStateOf("") }
+    var amountText by remember { mutableStateOf("") }
+    var account by remember(accounts) { mutableStateOf(accounts.firstOrNull().orEmpty()) }
+    var dueAt by remember { mutableStateOf(System.currentTimeMillis()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelRaised,
+        title = { Text("Lend money", color = White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (accounts.isEmpty()) {
+                    Text("Add an account in Settings before lending money.", color = Muted)
+                } else {
+                    OutlinedTextField(
+                        value = person,
+                        onValueChange = { if (it.length <= 60) person = it },
+                        label = { Text("Who are you lending to?") },
+                        singleLine = true,
+                        colors = fieldColors()
+                    )
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = {
+                            if (it.matches(Regex("^\\d{0,10}(\\.\\d{0,2})?$"))) {
+                                amountText = it
+                                error = null
+                            }
+                        },
+                        label = { Text("Amount (KES)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = fieldColors()
+                    )
+                    AccountPicker("Lend from", account, accounts) { account = it; error = null }
+                    Text("Available: KES ${money(accountBalances[account] ?: 0.0)}", color = Muted, fontSize = 12.sp)
+                    TextButton(onClick = {
+                        val selected = Calendar.getInstance().apply { timeInMillis = dueAt }
+                        DatePickerDialog(
+                            context,
+                            { _, year, month, day ->
+                                dueAt = Calendar.getInstance().apply {
+                                    set(year, month, day, 12, 0, 0)
+                                    set(Calendar.MILLISECOND, 0)
+                                }.timeInMillis
+                            },
+                            selected.get(Calendar.YEAR),
+                            selected.get(Calendar.MONTH),
+                            selected.get(Calendar.DAY_OF_MONTH)
+                        ).show()
+                    }) { Text("Expected repayment: ${formatLongDate(dueAt)} · Change", color = Mint) }
+                    error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = accounts.isNotEmpty(),
+                onClick = {
+                    val amount = amountText.toDoubleOrNull()
+                    when {
+                        person.isBlank() -> error = "Enter the person's name."
+                        amount == null || !amount.isFinite() || amount <= 0.0 -> error = "Enter an amount greater than zero."
+                        amount > (accountBalances[account] ?: 0.0) -> error = "That account doesn't have enough money."
+                        !onSave(person.trim(), amount, account, dueAt) -> error = "The loan couldn't be saved. Check the account balance."
+                    }
+                }
+            ) { Text("Lend", color = Mint, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
+    )
+}
+
+@Composable
+private fun LoanRepaymentDialog(
+    loan: Loan,
+    accounts: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (String, Double) -> Boolean
+) {
+    val outstanding = loanOutstanding(loan)
+    var amountText by remember(loan.id) { mutableStateOf(decimalInput(outstanding)) }
+    var account by remember(accounts) { mutableStateOf(accounts.firstOrNull().orEmpty()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = PanelRaised,
+        title = { Text("Record repayment · ${loan.person}", color = White, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Still owed: KES ${money(outstanding)}", color = Muted, fontSize = 12.sp)
+                if (accounts.isEmpty()) {
+                    Text("Add an account in Settings to receive this repayment.", color = Muted)
+                } else {
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = {
+                            if (it.matches(Regex("^\\d{0,10}(\\.\\d{0,2})?$"))) {
+                                amountText = it
+                                error = null
+                            }
+                        },
+                        label = { Text("Amount received (KES)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = fieldColors()
+                    )
+                    AccountPicker("Received into", account, accounts) { account = it; error = null }
+                    error?.let { Text(it, color = Color(0xFFFF7777), fontSize = 12.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = accounts.isNotEmpty(),
+                onClick = {
+                    val amount = amountText.toDoubleOrNull()
+                    when {
+                        amount == null || !amount.isFinite() || amount <= 0.0 -> error = "Enter an amount greater than zero."
+                        amount > outstanding -> error = "The repayment can't exceed the remaining amount."
+                        !onSave(account, amount) -> error = "The repayment couldn't be recorded."
+                    }
+                }
+            ) { Text("Save repayment", color = Mint, fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
+    )
 }
 
 @Composable
@@ -1437,17 +2649,38 @@ private fun DashboardScreen(
     expenses: List<Expense>,
     accountBalances: Map<String, Double>,
     methods: List<String>,
-    onHistory: () -> Unit
+    accountTransactions: List<AccountTransaction>
 ) {
     val month = startOfMonth()
-    val monthExpenses = expenses.filter { it.date >= month }
-    val monthTotal = monthExpenses.sumOf { it.amount }
     val year = Calendar.getInstance().apply {
         set(Calendar.MONTH, Calendar.JANUARY)
         set(Calendar.DAY_OF_MONTH, 1)
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
     }.timeInMillis
-    val yearTotal = expenses.filter { it.date >= year }.sumOf { it.amount }
+    val spendingTotals = remember(expenses, month, year) {
+        var thisMonth = 0.0
+        var thisYear = 0.0
+        expenses.forEach { expense ->
+            val total = expense.amount + expense.transactionFee
+            if (expense.date >= month) thisMonth += total
+            if (expense.date >= year) thisYear += total
+        }
+        thisMonth to thisYear
+    }
+    val incomeTotals = remember(accountTransactions, month, year) {
+        var thisMonth = 0.0
+        var thisYear = 0.0
+        accountTransactions.forEach { transaction ->
+            if (transaction.type == "deposit") {
+                if (transaction.date >= month) thisMonth += transaction.amount
+                if (transaction.date >= year) thisYear += transaction.amount
+            }
+        }
+        thisMonth to thisYear
+    }
+    val monthTotal = spendingTotals.first
+    val yearTotal = spendingTotals.second
+    val monthIncome = incomeTotals.first
     val accountNames = (methods + accountBalances.keys).distinct()
     val totalBalance = accountNames.sumOf { accountBalances[it] ?: 0.0 }
 
@@ -1459,12 +2692,12 @@ private fun DashboardScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SummaryCard("Income (mo)", 0.0, Modifier.weight(1f), Mint)
-                    SummaryCard("Spent (mo)", monthTotal, Modifier.weight(1f), Mint)
+                    SummaryCard("Income this month", monthIncome, Modifier.weight(1f))
+                    SummaryCard("Spent this month", monthTotal, Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SummaryCard("Net (mo)", -monthTotal, Modifier.weight(1f), Mint)
-                    SummaryCard("Spent this year", yearTotal, Modifier.weight(1f), Mint)
+                    SummaryCard("Net this month", monthIncome - monthTotal, Modifier.weight(1f))
+                    SummaryCard("Spent this year", yearTotal, Modifier.weight(1f))
                 }
             }
         }
@@ -1489,7 +2722,7 @@ private fun DashboardScreen(
                     if (accountNames.isEmpty()) {
                         Text("No accounts yet", color = Muted, fontSize = 13.sp)
                     } else {
-                        accountNames.take(5).forEach { account ->
+                        accountNames.forEach { account ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1514,11 +2747,13 @@ private fun DashboardScreen(
             Card(
                 colors = CardDefaults.cardColors(containerColor = Panel),
                 shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.fillMaxWidth().height(210.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                    Text("Daily Spending (30d)", color = White, fontSize = 16.sp)
-                    Spacer(Modifier.weight(1f))
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("Daily spending · last 30 days", color = White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(3.dp))
+                    Text("Daily total, including transaction fees · KES", color = Muted, fontSize = 11.sp)
+                    Spacer(Modifier.height(12.dp))
                     DailySpendingChart(expenses)
                 }
             }
@@ -1529,10 +2764,12 @@ private fun DashboardScreen(
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("By Category", color = White, fontSize = 16.sp)
-                    Spacer(Modifier.weight(1f))
-                    Text("••", color = Mint, fontSize = 20.sp)
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("Spending by category", color = White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(3.dp))
+                    Text("This month · amount and share of spending", color = Muted, fontSize = 11.sp)
+                    Spacer(Modifier.height(12.dp))
+                    CategorySpendingChart(expenses)
                 }
             }
         }
@@ -1541,53 +2778,148 @@ private fun DashboardScreen(
 
 @Composable
 private fun DailySpendingChart(expenses: List<Expense>) {
-    val now = Calendar.getInstance()
+    val today = startOfToday()
+    val dayStarts = remember(today) {
+        (0..29).map { offset ->
+            Calendar.getInstance().apply {
+                timeInMillis = today
+                add(Calendar.DAY_OF_YEAR, offset - 29)
+            }.timeInMillis
+        }
+    }
+    val dayEnds = remember(dayStarts) {
+        Calendar.getInstance().apply {
+            timeInMillis = dayStarts.last()
+            add(Calendar.DAY_OF_YEAR, 1)
+        }.timeInMillis
+    }
     val gridColor = Muted.copy(alpha = .15f)
     val emptyColor = Muted.copy(alpha = .5f)
-    val buckets = (29 downTo 0).map { offset ->
-        val day = Calendar.getInstance().apply {
-            timeInMillis = now.timeInMillis
-            add(Calendar.DAY_OF_YEAR, -offset)
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        expenses.filter { it.date >= day && it.date < day + 24 * 60 * 60 * 1000 }.sumOf { it.amount }.toFloat()
+    val chartLineColor = Mint
+    val buckets = remember(expenses, today, dayStarts, dayEnds) {
+        val totals = MutableList(30) { 0.0 }
+        expenses.forEach { expense ->
+            if (expense.date >= dayStarts.first() && expense.date < dayEnds) {
+                val found = dayStarts.binarySearch(expense.date)
+                val insertionPoint = if (found >= 0) found else -found - 1
+                val bucket = if (found >= 0) found else insertionPoint - 1
+                if (bucket in totals.indices) totals[bucket] += expense.amount + expense.transactionFee
+            }
+        }
+        totals.map(Double::toFloat)
     }
     val maxValue = (buckets.maxOrNull() ?: 0f).takeIf { it > 0f } ?: 1f
+    val axisLevels = (4 downTo 0).map { maxValue * it / 4f }
 
-    Canvas(modifier = Modifier.fillMaxWidth().height(145.dp)) {
-        val left = 42f
-        val bottom = size.height - 22f
-        val chartWidth = size.width - left
-        val chartHeight = bottom - 8f
-        for (i in 0..4) {
-            val y = 8f + chartHeight * i / 4f
-            drawLine(gridColor, androidx.compose.ui.geometry.Offset(left, y), androidx.compose.ui.geometry.Offset(size.width, y), 1f)
-        }
-        if (buckets.any { it > 0f }) {
-            var previous: androidx.compose.ui.geometry.Offset? = null
-            buckets.forEachIndexed { index, value ->
-                val x = left + chartWidth * index / (buckets.size - 1).coerceAtLeast(1)
-                val y = bottom - chartHeight * (value / maxValue)
-                val point = androidx.compose.ui.geometry.Offset(x, y)
-                previous?.let { drawLine(Color.White, it, point, 4f, StrokeCap.Round) }
-                previous = point
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                modifier = Modifier.width(42.dp).height(128.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                axisLevels.forEach { value ->
+                    Text(shortAxisAmount(value.toDouble()), color = Muted, fontSize = 9.sp, maxLines = 1)
+                }
             }
-        } else {
-            drawLine(emptyColor, androidx.compose.ui.geometry.Offset(left, bottom), androidx.compose.ui.geometry.Offset(size.width, bottom), 3f)
+            Canvas(modifier = Modifier.weight(1f).height(128.dp)) {
+                val top = 4f
+                val bottom = size.height - 4f
+                val chartHeight = bottom - top
+                for (i in 0..4) {
+                    val y = top + chartHeight * i / 4f
+                    drawLine(gridColor, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1f)
+                }
+                if (buckets.any { it > 0f }) {
+                    var previous: androidx.compose.ui.geometry.Offset? = null
+                    buckets.forEachIndexed { index, value ->
+                        val x = size.width * index / (buckets.size - 1).coerceAtLeast(1)
+                        val y = bottom - chartHeight * (value / maxValue)
+                        val point = androidx.compose.ui.geometry.Offset(x, y)
+                        previous?.let { drawLine(chartLineColor, it, point, 3f, StrokeCap.Round) }
+                        previous = point
+                    }
+                } else {
+                    drawLine(emptyColor, androidx.compose.ui.geometry.Offset(0f, bottom), androidx.compose.ui.geometry.Offset(size.width, bottom), 2f)
+                }
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Spacer(Modifier.width(42.dp))
+            val dateIndices = listOf(0, 10, 20, 29)
+            dateIndices.forEachIndexed { index, dayIndex ->
+                val label = if (dayIndex == 29) "Today" else SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(dayStarts[dayIndex]))
+                Text(
+                    label,
+                    color = Muted,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                    textAlign = when (index) {
+                        0 -> androidx.compose.ui.text.style.TextAlign.Start
+                        3 -> androidx.compose.ui.text.style.TextAlign.End
+                        else -> androidx.compose.ui.text.style.TextAlign.Center
+                    }
+                )
+            }
+        }
+        if (buckets.none { it > 0f }) {
+            Text("No expenses recorded in this period yet.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(start = 42.dp, top = 7.dp))
         }
     }
 }
 
 @Composable
-private fun chartColors() = listOf(Mint, Color(0xFF79C6E8), Orange, Color(0xFFE88AC8), Color(0xFFA899FF))
+private fun CategorySpendingChart(expenses: List<Expense>) {
+    val monthStart = startOfMonth()
+    val totals = remember(expenses, monthStart) {
+        expenses.asSequence()
+            .filter { it.date >= monthStart }
+            .groupBy { it.category }
+            .mapValues { (_, rows) -> rows.sumOf { it.amount + it.transactionFee } }
+            .entries
+            .sortedByDescending { it.value }
+    }
+    val totalSpent = totals.sumOf { it.value }
+
+    if (totals.isEmpty()) {
+        Text("No spending recorded this month yet.", color = Muted, fontSize = 12.sp)
+    } else {
+        val visible = totals.take(5).map { it.key to it.value }
+        val remainder = totals.drop(5).sumOf { it.value }
+        val rows = if (remainder > 0.0) visible + ("Other categories" to remainder) else visible
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            rows.forEach { (category, amount) ->
+                val share = (amount / totalSpent).toFloat().coerceIn(0f, 1f)
+                val tint = if (category == "Other categories") Muted else categoryColor(category)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(tint))
+                    Spacer(Modifier.width(8.dp))
+                    Text(category, color = White, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("KES ${money(amount)}", color = White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(8.dp))
+                    Text("${(share * 100).toInt()}%", color = Muted, fontSize = 10.sp, modifier = Modifier.width(32.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape).background(PanelRaised)
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(share).height(7.dp).clip(CircleShape).background(tint)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun shortAxisAmount(value: Double): String = when {
+    value >= 1_000_000 -> "${DecimalFormat("0.#").format(value / 1_000_000)}m"
+    value >= 1_000 -> "${DecimalFormat("0.#").format(value / 1_000)}k"
+    else -> money(value)
+}
 
 @Composable
 private fun SummaryCard(label: String, amount: Double, modifier: Modifier = Modifier) {
-    SummaryCard(label, amount, modifier, Mint)
-}
-
-@Composable
-private fun SummaryCard(label: String, amount: Double, modifier: Modifier, accent: Color) {
     Card(modifier = modifier, colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(label, color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
@@ -1948,6 +3280,9 @@ private fun decimalInput(value: Double): String = BigDecimal.valueOf(value).stri
 private fun formatDate(time: Long): String =
     SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(Date(time))
 
+private fun formatLongDate(time: Long): String =
+    SimpleDateFormat("EEE, d MMM yyyy", Locale.getDefault()).format(Date(time))
+
 private fun startOfToday(): Long = Calendar.getInstance().apply {
     set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
 }.timeInMillis
@@ -1993,6 +3328,153 @@ private fun saveAccountBalances(context: Context, balances: Map<String, Double>)
     context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
         .edit()
         .putString("account_balances", json.toString())
+        .apply()
+}
+
+private fun loadAccountTransactions(context: Context): List<AccountTransaction> {
+    val raw = context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
+        .getString("account_transactions", null) ?: return emptyList()
+    return try {
+        val json = JSONArray(raw)
+        (0 until json.length()).mapNotNull { index ->
+            val item = json.optJSONObject(index) ?: return@mapNotNull null
+            val amount = item.optDouble("amount", Double.NaN)
+            val type = item.optString("type")
+            if (item.optString("id").isBlank() || !amount.isFinite() || amount <= 0.0 || type !in setOf("deposit", "transfer")) {
+                return@mapNotNull null
+            }
+            AccountTransaction(
+                id = item.optString("id"),
+                type = type,
+                amount = amount,
+                source = if (item.isNull("source")) null else item.optString("source"),
+                destination = if (item.isNull("destination")) null else item.optString("destination"),
+                date = item.optLong("date", System.currentTimeMillis())
+            )
+        }.sortedByDescending { it.date }
+    } catch (exception: JSONException) {
+        Log.e("PesaTrail", "Could not read locally saved account transactions", exception)
+        emptyList()
+    }
+}
+
+private fun saveAccountTransactions(context: Context, transactions: List<AccountTransaction>) {
+    val json = JSONArray()
+    transactions.forEach { transaction ->
+        json.put(JSONObject().apply {
+            put("id", transaction.id)
+            put("type", transaction.type)
+            put("amount", transaction.amount)
+            put("source", transaction.source)
+            put("destination", transaction.destination)
+            put("date", transaction.date)
+        })
+    }
+    context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
+        .edit()
+        .putString("account_transactions", json.toString())
+        .apply()
+}
+
+private fun loadBudgets(context: Context): List<Budget> {
+    val raw = context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
+        .getString("budgets", null) ?: return emptyList()
+    return try {
+        val json = JSONArray(raw)
+        (0 until json.length()).mapNotNull { index ->
+            val item = json.optJSONObject(index) ?: return@mapNotNull null
+            val period = BudgetPeriod.values().firstOrNull { it.name == item.optString("period") }
+                ?: return@mapNotNull null
+            val limit = item.optDouble("limit", Double.NaN)
+            if (item.optString("id").isBlank() || item.optString("category").isBlank() || !limit.isFinite() || limit <= 0.0) {
+                return@mapNotNull null
+            }
+            Budget(item.optString("id"), item.optString("category"), period, limit)
+        }
+    } catch (exception: JSONException) {
+        Log.e("PesaTrail", "Could not read locally saved budgets", exception)
+        emptyList()
+    }
+}
+
+private fun saveBudgets(context: Context, budgets: List<Budget>) {
+    val json = JSONArray()
+    budgets.forEach { budget ->
+        json.put(JSONObject().apply {
+            put("id", budget.id)
+            put("category", budget.category)
+            put("period", budget.period.name)
+            put("limit", budget.limit)
+        })
+    }
+    context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
+        .edit()
+        .putString("budgets", json.toString())
+        .apply()
+}
+
+private fun loadLoans(context: Context): List<Loan> {
+    val raw = context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
+        .getString("loans", null) ?: return emptyList()
+    return try {
+        val json = JSONArray(raw)
+        (0 until json.length()).mapNotNull { index ->
+            val item = json.optJSONObject(index) ?: return@mapNotNull null
+            val amount = item.optDouble("amount", Double.NaN)
+            val id = item.optString("id")
+            val person = item.optString("person").trim()
+            val lentFrom = item.optString("lentFrom")
+            if (id.isBlank() || person.isBlank() || lentFrom.isBlank() || !amount.isFinite() || amount <= 0.0) {
+                return@mapNotNull null
+            }
+            val repaymentJson = item.optJSONArray("repayments") ?: JSONArray()
+            val repayments = (0 until repaymentJson.length()).mapNotNull { paymentIndex ->
+                val payment = repaymentJson.optJSONObject(paymentIndex) ?: return@mapNotNull null
+                val paymentAmount = payment.optDouble("amount", Double.NaN)
+                val account = payment.optString("account")
+                if (!paymentAmount.isFinite() || paymentAmount <= 0.0 || account.isBlank()) return@mapNotNull null
+                LoanRepayment(paymentAmount, account, payment.optLong("date", 0L))
+            }
+            Loan(
+                id = id,
+                person = person,
+                amount = amount,
+                lentFrom = lentFrom,
+                lentAt = item.optLong("lentAt", System.currentTimeMillis()),
+                dueAt = item.optLong("dueAt", item.optLong("lentAt", System.currentTimeMillis())),
+                repayments = repayments
+            )
+        }.sortedByDescending { it.lentAt }
+    } catch (exception: JSONException) {
+        Log.e("PesaTrail", "Could not read locally saved loans", exception)
+        emptyList()
+    }
+}
+
+private fun saveLoans(context: Context, loans: List<Loan>) {
+    val json = JSONArray()
+    loans.forEach { loan ->
+        val repayments = JSONArray()
+        loan.repayments.forEach { repayment ->
+            repayments.put(JSONObject().apply {
+                put("amount", repayment.amount)
+                put("account", repayment.account)
+                put("date", repayment.date)
+            })
+        }
+        json.put(JSONObject().apply {
+            put("id", loan.id)
+            put("person", loan.person)
+            put("amount", loan.amount)
+            put("lentFrom", loan.lentFrom)
+            put("lentAt", loan.lentAt)
+            put("dueAt", loan.dueAt)
+            put("repayments", repayments)
+        })
+    }
+    context.getSharedPreferences("pesa_trail", Context.MODE_PRIVATE)
+        .edit()
+        .putString("loans", json.toString())
         .apply()
 }
 
