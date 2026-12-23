@@ -211,6 +211,16 @@ private data class AccountTransaction(
     val date: Long
 )
 
+private data class ActivityEntry(
+    val id: String,
+    val type: String,
+    val amount: Double,
+    val date: Long,
+    val title: String,
+    val detail: String,
+    val expense: Expense? = null
+)
+
 private enum class Page { Dashboard, History, Budgets, Loans, Add, Settings }
 
 class MainActivity : FragmentActivity() {
@@ -299,6 +309,39 @@ private fun PesaTrailApp(context: Context) {
     fun persist(updated: List<Expense>) {
         expenses = updated.sortedByDescending { it.date }
         saveExpenses(context, expenses)
+    }
+
+    fun resetAllData() {
+        cancelDailyBalanceReminder(context)
+        preferences.edit().clear().apply()
+        expenses = emptyList()
+        accountBalances = emptyMap()
+        accountTransactions = emptyList()
+        loans = emptyList()
+        budgets = emptyList()
+        categories = defaultCategories
+        methods = defaultMethods
+        appLockEnabled = false
+        biometricEnabled = false
+        appPinConfigured = false
+        isAuthenticated = true
+        biometricError = null
+        darkMode = true
+        selectedTheme = themeNames.first()
+        dailyReminderEnabled = false
+        reminderHour = 8
+        reminderMinute = 0
+        reminderPermissionMessage = null
+        editing = null
+        deleting = null
+        showingAddMoney = false
+        showingTransfer = false
+        budgetDialogOpen = false
+        editingBudget = null
+        loanDialogOpen = false
+        loanToRepay = null
+        backStack = emptyList()
+        page = Page.Dashboard
     }
 
     fun saveBudget(budget: Budget) {
@@ -704,6 +747,7 @@ private fun PesaTrailApp(context: Context) {
                                     )
                                     Page.History -> HistoryScreen(
                                         expenses = expenses,
+                                        accountTransactions = accountTransactions,
                                         onEdit = { editing = it },
                                         onDelete = { deleting = it }
                                     )
@@ -753,6 +797,7 @@ private fun PesaTrailApp(context: Context) {
                                         reminderHour = reminderHour,
                                         reminderMinute = reminderMinute,
                                         reminderPermissionMessage = reminderPermissionMessage,
+                                        onResetAllData = ::resetAllData,
                                         onReminderEnabledChange = ::setDailyReminderEnabled,
                                         onReminderTimeChange = ::setDailyReminderTime,
                                         onDarkModeChange = { enabled ->
@@ -1077,6 +1122,7 @@ private fun SettingsScreen(
     onBiometricEnabledChange: (Boolean) -> Unit,
     onReminderEnabledChange: (Boolean) -> Unit,
     onReminderTimeChange: (Int, Int) -> Unit,
+    onResetAllData: () -> Unit,
     onAddCategory: (String) -> Unit,
     onAddMethod: (String) -> Unit,
     onRemoveCategory: (String) -> Unit,
@@ -1087,6 +1133,7 @@ private fun SettingsScreen(
     var editingAccount by remember { mutableStateOf<String?>(null) }
     var addingAccount by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
+    var showResetConfirmation by remember { mutableStateOf(false) }
     var enableLockAfterPin by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val accountMethods = (methods + accountBalances.keys).distinct()
@@ -1274,6 +1321,23 @@ private fun SettingsScreen(
                 }
             }
         }
+        Spacer(Modifier.height(14.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Text("Reset app data", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(Modifier.height(5.dp))
+                Text("Clear all accounts, activity, budgets, loans, and preferences. This cannot be undone.", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { showResetConfirmation = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8F3030), contentColor = Color.White)
+                ) {
+                    Text("Reset all app data", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
         Spacer(Modifier.height(18.dp))
     }
 
@@ -1295,6 +1359,29 @@ private fun SettingsScreen(
                 }) { Text("Remove", color = Color(0xFFFF8585)) }
             },
             dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("Cancel", color = Muted) } }
+        )
+    }
+
+    if (showResetConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmation = false },
+            containerColor = PanelRaised,
+            title = { Text("Reset all app data?", color = White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "This permanently deletes every saved expense and income entry, balance, account, budget, loan, and setting. The app will return to its fresh-install state.",
+                    color = Muted
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showResetConfirmation = false
+                    onResetAllData()
+                }) { Text("Reset everything", color = Color(0xFFFF7777), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirmation = false }) { Text("Cancel", color = White) }
+            }
         )
     }
 
@@ -1466,13 +1553,13 @@ private fun AddMoneyDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = PanelRaised,
-        title = { Text("Add money", color = White, fontWeight = FontWeight.Bold) },
+        title = { Text("Record income", color = White, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (accounts.isEmpty()) {
                     Text("Add a payment method in Settings before funding an account.", color = Muted)
                 } else {
-                    AccountPicker("To account", account, accounts) { account = it }
+                    AccountPicker("Into account", account, accounts) { account = it }
                     OutlinedTextField(
                         value = amountText,
                         onValueChange = {
@@ -1499,7 +1586,7 @@ private fun AddMoneyDialog(
                     else if (amount == null || !amount.isFinite() || amount <= 0.0) error = "Enter an amount greater than zero."
                     else onSave(account, amount)
                 }
-            ) { Text("Add money", color = Mint, fontWeight = FontWeight.Bold) }
+            ) { Text("Record income", color = Mint, fontWeight = FontWeight.Bold) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = Muted) } }
     )
@@ -2113,9 +2200,9 @@ private fun BottomAppShell(
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 listOf(
-                    Triple("+ Expense", onAdd, if (LocalAppPalette.current.isDark) Color.White else Mint),
-                    Triple("↔ Transfer", onTransfer, Panel),
-                    Triple("+ Money", onAddMoney, Panel)
+                    Triple("Add expense", onAdd, if (LocalAppPalette.current.isDark) Color.White else Mint),
+                    Triple("Transfer", onTransfer, Panel),
+                    Triple("Add income", onAddMoney, Panel)
                 ).forEach { (label, action, color) ->
                     Button(
                         onClick = action,
@@ -2138,13 +2225,13 @@ private fun BottomAppShell(
                     modifier = Modifier.weight(1f).height(54.dp),
                     shape = RoundedCornerShape(28.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = if (LocalAppPalette.current.isDark) Color.White else Mint, contentColor = Ink)
-                ) { Text("+ Expense", fontWeight = FontWeight.Bold) }
+                ) { Text("Add expense", fontWeight = FontWeight.Bold) }
                 Button(
                     onClick = onAddMoney,
                     modifier = Modifier.weight(1f).height(54.dp),
                     shape = RoundedCornerShape(28.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Panel, contentColor = White)
-                ) { Text("+ Add money", fontWeight = FontWeight.Medium) }
+                ) { Text("Add income", fontWeight = FontWeight.Medium) }
             }
         } else if (page == Page.Budgets || page == Page.Loans) {
             Row(
@@ -2750,6 +2837,21 @@ private fun DashboardScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("Daily income · last 30 days", color = White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(3.dp))
+                    Text("Daily income added to your accounts · KES", color = Muted, fontSize = 11.sp)
+                    Spacer(Modifier.height(12.dp))
+                    DailyIncomeChart(accountTransactions)
+                }
+            }
+        }
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Panel),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                     Text("Daily spending · last 30 days", color = White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(3.dp))
                     Text("Daily total, including transaction fees · KES", color = Muted, fontSize = 11.sp)
@@ -2870,6 +2972,98 @@ private fun DailySpendingChart(expenses: List<Expense>) {
 }
 
 @Composable
+private fun DailyIncomeChart(accountTransactions: List<AccountTransaction>) {
+    val today = startOfToday()
+    val dayStarts = remember(today) {
+        (0..29).map { offset ->
+            Calendar.getInstance().apply {
+                timeInMillis = today
+                add(Calendar.DAY_OF_YEAR, offset - 29)
+            }.timeInMillis
+        }
+    }
+    val dayEnds = remember(dayStarts) {
+        Calendar.getInstance().apply {
+            timeInMillis = dayStarts.last()
+            add(Calendar.DAY_OF_YEAR, 1)
+        }.timeInMillis
+    }
+    val buckets = remember(accountTransactions, dayStarts, dayEnds) {
+        val totals = MutableList(30) { 0.0 }
+        accountTransactions.filter { it.type == "deposit" }.forEach { transaction ->
+            if (transaction.date >= dayStarts.first() && transaction.date < dayEnds) {
+                val found = dayStarts.binarySearch(transaction.date)
+                val insertionPoint = if (found >= 0) found else -found - 1
+                val bucket = if (found >= 0) found else insertionPoint - 1
+                if (bucket in totals.indices) totals[bucket] += transaction.amount
+            }
+        }
+        totals.map(Double::toFloat)
+    }
+    val maxValue = (buckets.maxOrNull() ?: 0f).takeIf { it > 0f } ?: 1f
+    val axisLevels = (4 downTo 0).map { maxValue * it / 4f }
+    val gridColor = Muted.copy(alpha = .15f)
+    val emptyColor = Muted.copy(alpha = .5f)
+    val incomeColor = LocalAppPalette.current.secondary
+
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                modifier = Modifier.width(42.dp).height(128.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                axisLevels.forEach { value ->
+                    Text(shortAxisAmount(value.toDouble()), color = Muted, fontSize = 9.sp, maxLines = 1)
+                }
+            }
+            Canvas(modifier = Modifier.weight(1f).height(128.dp)) {
+                val top = 4f
+                val bottom = size.height - 4f
+                val chartHeight = bottom - top
+                for (i in 0..4) {
+                    val y = top + chartHeight * i / 4f
+                    drawLine(gridColor, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1f)
+                }
+                if (buckets.any { it > 0f }) {
+                    var previous: androidx.compose.ui.geometry.Offset? = null
+                    buckets.forEachIndexed { index, value ->
+                        val x = size.width * index / (buckets.size - 1).coerceAtLeast(1)
+                        val y = bottom - chartHeight * (value / maxValue)
+                        val point = androidx.compose.ui.geometry.Offset(x, y)
+                        previous?.let { drawLine(incomeColor, it, point, 3f, StrokeCap.Round) }
+                        previous = point
+                    }
+                } else {
+                    drawLine(emptyColor, androidx.compose.ui.geometry.Offset(0f, bottom), androidx.compose.ui.geometry.Offset(size.width, bottom), 2f)
+                }
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Spacer(Modifier.width(42.dp))
+            listOf(0, 10, 20, 29).forEachIndexed { index, dayIndex ->
+                val label = if (dayIndex == 29) "Today" else SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(dayStarts[dayIndex]))
+                Text(
+                    label,
+                    color = Muted,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                    textAlign = when (index) {
+                        0 -> androidx.compose.ui.text.style.TextAlign.Start
+                        3 -> androidx.compose.ui.text.style.TextAlign.End
+                        else -> androidx.compose.ui.text.style.TextAlign.Center
+                    }
+                )
+            }
+        }
+        if (buckets.none { it > 0f }) {
+            Text("No income recorded in this period yet.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(start = 42.dp, top = 7.dp))
+        }
+    }
+}
+
+@Composable
 private fun CategorySpendingChart(expenses: List<Expense>) {
     val monthStart = startOfMonth()
     val totals = remember(expenses, monthStart) {
@@ -2940,6 +3134,7 @@ private fun SectionHeading(title: String, eyebrow: String?, modifier: Modifier =
 @Composable
 private fun HistoryScreen(
     expenses: List<Expense>,
+    accountTransactions: List<AccountTransaction>,
     onEdit: (Expense) -> Unit,
     onDelete: (Expense) -> Unit
 ) {
@@ -2947,15 +3142,53 @@ private fun HistoryScreen(
     var typeFilter by remember { mutableStateOf("All") }
     var sortBy by remember { mutableStateOf("Recent") }
     var sortMenuExpanded by remember { mutableStateOf(false) }
-    val filtered = expenses.filter {
-        (query.isBlank() || it.category.contains(query, true) ||
-            it.method.contains(query, true) || it.note.contains(query, true) ||
-            money(it.amount).contains(query.trim().replace(",", "")))
+    val entries = remember(expenses, accountTransactions) {
+        buildList {
+            expenses.forEach { expense ->
+                add(
+                    ActivityEntry(
+                        id = "expense:${expense.id}",
+                        type = "Expense",
+                        amount = expense.amount,
+                        date = expense.date,
+                        title = expense.note.ifBlank { expense.recipient.ifBlank { expense.category } },
+                        detail = buildList {
+                            add(expense.category)
+                            add(expense.method)
+                            add(formatDate(expense.date))
+                            if (expense.note.isNotBlank() && expense.recipient.isNotBlank()) add(expense.recipient)
+                        }.joinToString("  ·  "),
+                        expense = expense
+                    )
+                )
+            }
+            accountTransactions.filter { it.type == "deposit" }.forEach { transaction ->
+                add(
+                    ActivityEntry(
+                        id = "income:${transaction.id}",
+                        type = "Income",
+                        amount = transaction.amount,
+                        date = transaction.date,
+                        title = "Income added",
+                        detail = "${transaction.destination ?: "Account"}  ·  ${formatDate(transaction.date)}"
+                    )
+                )
+            }
+        }
+    }
+    val filtered = entries.filter { entry ->
+        (typeFilter == "All" || entry.type == typeFilter) &&
+            (query.isBlank() || entry.title.contains(query, true) || entry.detail.contains(query, true) ||
+                money(entry.amount).contains(query.trim().replace(",", "")))
     }.let { matching ->
         when (sortBy) {
-            "Category" -> matching.sortedWith(compareBy<Expense> { it.category.lowercase(Locale.getDefault()) }.thenByDescending { it.date })
-            "Month" -> matching.sortedWith(compareByDescending<Expense> { monthSortKey(it.date) }.thenByDescending { it.date })
-            "Payment method" -> matching.sortedWith(compareBy<Expense> { it.method.lowercase(Locale.getDefault()) }.thenByDescending { it.date })
+            "Category" -> matching.sortedWith(compareBy<ActivityEntry> {
+                it.expense?.category?.lowercase(Locale.getDefault()) ?: "income"
+            }.thenByDescending { it.date })
+            "Month" -> matching.sortedWith(compareByDescending<ActivityEntry> { monthSortKey(it.date) }.thenByDescending { it.date })
+            "Payment method" -> matching.sortedWith(compareBy<ActivityEntry> {
+                it.expense?.method?.lowercase(Locale.getDefault()) ?: it.detail.lowercase(Locale.getDefault())
+            }.thenByDescending { it.date })
             else -> matching.sortedByDescending { it.date }
         }
     }
@@ -3010,12 +3243,16 @@ private fun HistoryScreen(
                 }
             }
             SelectChip("△  Category", selected = false, modifier = Modifier.width(118.dp)) { sortBy = "Category"; sortMenuExpanded = false }
-            SelectChip("▣  Merchant", selected = false, modifier = Modifier.width(118.dp)) { sortBy = "Payment method"; sortMenuExpanded = false }
+            SelectChip("▣  Payment method", selected = false, modifier = Modifier.width(134.dp)) { sortBy = "Payment method"; sortMenuExpanded = false }
         }
         Spacer(Modifier.height(8.dp))
         if (filtered.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                EmptyState(if (query.isBlank()) "No expenses yet" else "No matching expenses", if (query.isBlank()) "Your saved expenses will show up here." else "Try another search.")
+                val typeName = typeFilter.lowercase(Locale.getDefault())
+                EmptyState(
+                    if (query.isNotBlank()) "No matching activity" else if (typeFilter == "All") "No activity yet" else "No $typeName yet",
+                    if (query.isNotBlank()) "Try another search." else if (typeFilter == "All") "Your income and expenses will show up here." else "Your $typeName entries will show up here."
+                )
             }
         } else {
             LazyColumn(
@@ -3023,10 +3260,44 @@ private fun HistoryScreen(
                 verticalArrangement = Arrangement.spacedBy(9.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 100.dp)
             ) {
-                items(filtered, key = { it.id }) { expense ->
-                    ExpenseRow(expense, onEdit = { onEdit(expense) }, onDelete = { onDelete(expense) })
+                items(filtered, key = { it.id }) { entry ->
+                    val expense = entry.expense
+                    if (expense != null) {
+                        ExpenseRow(expense, onEdit = { onEdit(expense) }, onDelete = { onDelete(expense) })
+                    } else {
+                        IncomeActivityRow(entry)
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun IncomeActivityRow(entry: ActivityEntry) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Panel),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(39.dp).clip(RoundedCornerShape(13.dp)).background(LocalAppPalette.current.secondary.copy(alpha = .14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("+", color = LocalAppPalette.current.secondary, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(entry.title, color = White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Spacer(Modifier.height(3.dp))
+                Text("Income  ·  ${entry.detail}", color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.width(5.dp))
+            Text("+${money(entry.amount)}", color = LocalAppPalette.current.secondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
