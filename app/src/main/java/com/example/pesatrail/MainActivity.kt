@@ -3174,6 +3174,36 @@ private fun DashboardScreen(
                 }
             }
         }
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Panel),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("Income by category", color = White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(3.dp))
+                    Text("Amount and share of income", color = Muted, fontSize = 11.sp)
+                    Spacer(Modifier.height(12.dp))
+                    CategoryIncomeChart(accountTransactions)
+                }
+            }
+        }
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Panel),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("Monthly cash flow", color = White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(3.dp))
+                    Text("Money in, money out, and net profit · KES", color = Muted, fontSize = 11.sp)
+                    Spacer(Modifier.height(12.dp))
+                    MonthlyCashFlowChart(expenses, accountTransactions)
+                }
+            }
+        }
     }
 }
 
@@ -3389,6 +3419,179 @@ private fun CategorySpendingChart(expenses: List<Expense>) {
             }
         }
     }
+}
+
+@Composable
+private fun CategoryIncomeChart(accountTransactions: List<AccountTransaction>) {
+    var period by remember { mutableStateOf("This month") }
+    GraphPeriodPicker(period) { period = it }
+    Spacer(Modifier.height(12.dp))
+    val (start, end) = chartPeriodRange(period)
+    val totals = remember(accountTransactions, period, start, end) {
+        accountTransactions.asSequence()
+            .filter { it.type == "deposit" && it.date >= start && it.date < end }
+            .groupBy { it.category }
+            .mapValues { (_, rows) -> rows.sumOf { it.amount } }
+            .entries
+            .sortedByDescending { it.value }
+    }
+    val totalIncome = totals.sumOf { it.value }
+
+    if (totals.isEmpty() || totalIncome <= 0.0) {
+        Text("No income recorded in this period yet.", color = Muted, fontSize = 12.sp)
+    } else {
+        val visible = totals.take(5).map { it.key to it.value }
+        val remainder = totals.drop(5).sumOf { it.value }
+        val rows = if (remainder > 0.0) visible + ("Other categories" to remainder) else visible
+        val colors = listOf(
+            LocalAppPalette.current.secondary,
+            Mint,
+            LocalAppPalette.current.tertiary,
+            Color(0xFFB29CFF),
+            Color(0xFFE88AC8),
+            Muted
+        )
+        val slices = rows.mapIndexed { index, (_, amount) ->
+            (amount / totalIncome).toFloat().coerceAtLeast(0f) to colors[index % colors.size]
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Canvas(modifier = Modifier.size(136.dp)) {
+                var startAngle = -90f
+                slices.forEach { (share, tint) ->
+                    val sweepAngle = share * 360f
+                    drawArc(color = tint, startAngle = startAngle, sweepAngle = sweepAngle, useCenter = true)
+                    startAngle += sweepAngle
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                rows.forEachIndexed { index, (category, amount) ->
+                    val share = slices[index].first
+                    val tint = slices[index].second
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(9.dp).clip(CircleShape).background(tint))
+                        Spacer(Modifier.width(7.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(category, color = White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("KES ${money(amount)} · ${(share * 100).toInt()}%", color = Muted, fontSize = 10.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthlyCashFlowChart(expenses: List<Expense>, accountTransactions: List<AccountTransaction>) {
+    val months = remember {
+        val currentMonth = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        (11 downTo 0).map { offset ->
+            (currentMonth.clone() as Calendar).apply { add(Calendar.MONTH, -offset) }
+        }
+    }
+    val start = months.first().timeInMillis
+    val end = (months.last().clone() as Calendar).apply { add(Calendar.MONTH, 1) }.timeInMillis
+    val monthlyTotals = remember(expenses, accountTransactions, start, end) {
+        val income = MutableList(months.size) { 0.0 }
+        val outflow = MutableList(months.size) { 0.0 }
+        expenses.filter { it.date >= start && it.date < end }.forEach { expense ->
+            val index = monthIndex(expense.date, start)
+            if (index in outflow.indices) outflow[index] += expense.amount + expense.transactionFee
+        }
+        accountTransactions.filter { it.type == "deposit" && it.date >= start && it.date < end }.forEach { transaction ->
+            val index = monthIndex(transaction.date, start)
+            if (index in income.indices) income[index] += transaction.amount
+        }
+        Triple(income, outflow, income.indices.map { income[it] - outflow[it] })
+    }
+    val (income, outflow, net) = monthlyTotals
+    val maximum = (income + outflow + net).maxOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val minimum = net.minOrNull()?.coerceAtMost(0.0) ?: 0.0
+    val upperBound = maximum.takeIf { it > 0.0 } ?: 1.0
+    val lowerBound = minimum
+    val range = (upperBound - lowerBound).takeIf { it > 0.0 } ?: 1.0
+    val incomeColor = LocalAppPalette.current.secondary
+    val outflowColor = LocalAppPalette.current.tertiary
+    val netColor = Mint
+    val gridColor = Muted
+    val hasData = income.any { it > 0.0 } || outflow.any { it > 0.0 }
+
+    Canvas(modifier = Modifier.fillMaxWidth().height(158.dp)) {
+        val top = 8f
+        val bottom = size.height - 8f
+        val chartHeight = bottom - top
+        val zeroY = top + (upperBound / range).toFloat() * chartHeight
+        for (index in 0..4) {
+            val y = top + chartHeight * index / 4f
+            drawLine(gridColor.copy(alpha = if (index == 4) .3f else .15f), androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1f)
+        }
+        drawLine(gridColor.copy(alpha = .55f), androidx.compose.ui.geometry.Offset(0f, zeroY), androidx.compose.ui.geometry.Offset(size.width, zeroY), 1.5f)
+        if (hasData) {
+            val groupWidth = size.width / months.size
+            val barWidth = groupWidth * .22f
+            var previousNet: androidx.compose.ui.geometry.Offset? = null
+            months.indices.forEach { index ->
+                val centerX = groupWidth * (index + .5f)
+                val incomeY = top + ((upperBound - income[index]) / range).toFloat() * chartHeight
+                val outflowY = top + ((upperBound - outflow[index]) / range).toFloat() * chartHeight
+                drawLine(incomeColor, androidx.compose.ui.geometry.Offset(centerX - barWidth * .65f, zeroY), androidx.compose.ui.geometry.Offset(centerX - barWidth * .65f, incomeY), barWidth, StrokeCap.Square)
+                drawLine(outflowColor, androidx.compose.ui.geometry.Offset(centerX + barWidth * .65f, zeroY), androidx.compose.ui.geometry.Offset(centerX + barWidth * .65f, outflowY), barWidth, StrokeCap.Square)
+                val netY = top + ((upperBound - net[index]) / range).toFloat() * chartHeight
+                val point = androidx.compose.ui.geometry.Offset(centerX, netY)
+                previousNet?.let { drawLine(netColor, it, point, 2.5f, StrokeCap.Round) }
+                drawCircle(netColor, radius = 2.5f, center = point)
+                previousNet = point
+            }
+        }
+    }
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf(
+            Triple("In", incomeColor, false),
+            Triple("Out", outflowColor, false),
+            Triple("Net", netColor, true)
+        ).forEach { (label, color, isLine) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isLine) {
+                    Canvas(Modifier.width(12.dp).height(10.dp)) {
+                        drawLine(color, androidx.compose.ui.geometry.Offset(0f, size.height / 2), androidx.compose.ui.geometry.Offset(size.width, size.height / 2), 2f)
+                    }
+                } else {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+                }
+                Spacer(Modifier.width(5.dp))
+                Text(label, color = Muted, fontSize = 9.sp)
+            }
+        }
+    }
+    Spacer(Modifier.height(4.dp))
+    Row(modifier = Modifier.fillMaxWidth()) {
+        months.forEach { month ->
+            Text(
+                SimpleDateFormat("MMM", Locale.getDefault()).format(month.time),
+                color = Muted,
+                fontSize = 8.sp,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
+    }
+    if (!hasData) {
+        Text("No income or expenses recorded in the past 12 months.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 7.dp))
+    }
+}
+
+private fun monthIndex(timestamp: Long, start: Long): Int {
+    val startCalendar = Calendar.getInstance().apply { timeInMillis = start }
+    val dateCalendar = Calendar.getInstance().apply { timeInMillis = timestamp }
+    return (dateCalendar.get(Calendar.YEAR) - startCalendar.get(Calendar.YEAR)) * 12 +
+        dateCalendar.get(Calendar.MONTH) - startCalendar.get(Calendar.MONTH)
 }
 
 private fun shortAxisAmount(value: Double): String = when {
