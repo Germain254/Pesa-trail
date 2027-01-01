@@ -73,6 +73,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -3049,8 +3050,12 @@ private fun DashboardScreen(
     val monthTotal = spendingTotals.first
     val yearTotal = spendingTotals.second
     val monthIncome = incomeTotals.first
-    val accountNames = (methods + accountBalances.keys).distinct()
-    val totalBalance = accountNames.sumOf { accountBalances[it] ?: 0.0 }
+    val accountNames by remember(methods, accountBalances) {
+        derivedStateOf { (methods + accountBalances.keys).distinct() }
+    }
+    val totalBalance by remember(accountNames, accountBalances) {
+        derivedStateOf { accountNames.sumOf { accountBalances[it] ?: 0.0 } }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -3673,20 +3678,28 @@ private fun HistoryScreen(
             }
         }
     }
-    val filtered = entries.filter { entry ->
-        (typeFilter == "All" || entry.type == typeFilter) &&
-            (query.isBlank() || entry.title.contains(query, true) || entry.detail.contains(query, true) ||
-                money(entry.amount).contains(query.trim().replace(",", "")))
-    }.let { matching ->
-        when (sortBy) {
-            "Category" -> matching.sortedWith(compareBy<ActivityEntry> {
-                (it.expense?.category ?: it.transaction?.category.orEmpty()).lowercase(Locale.getDefault())
-            }.thenByDescending { it.date })
-            "Month" -> matching.sortedWith(compareByDescending<ActivityEntry> { monthSortKey(it.date) }.thenByDescending { it.date })
-            "Payment method" -> matching.sortedWith(compareBy<ActivityEntry> {
-                (it.expense?.method ?: it.transaction?.destination.orEmpty()).lowercase(Locale.getDefault())
-            }.thenByDescending { it.date })
-            else -> matching.sortedByDescending { it.date }
+    val filtered by remember(entries, query, typeFilter, sortBy) {
+        derivedStateOf {
+            val normalizedQuery = query.trim()
+            val normalizedAmountQuery = normalizedQuery.replace(",", "")
+            entries.filter { entry ->
+                (typeFilter == "All" || entry.type == typeFilter) &&
+                    (normalizedQuery.isBlank() ||
+                        entry.title.contains(normalizedQuery, true) ||
+                        entry.detail.contains(normalizedQuery, true) ||
+                        money(entry.amount).contains(normalizedAmountQuery))
+            }.let { matching ->
+                when (sortBy) {
+                    "Category" -> matching.sortedWith(compareBy<ActivityEntry> {
+                        (it.expense?.category ?: it.transaction?.category.orEmpty()).lowercase(Locale.getDefault())
+                    }.thenByDescending { it.date })
+                    "Month" -> matching.sortedWith(compareByDescending<ActivityEntry> { monthSortKey(it.date) }.thenByDescending { it.date })
+                    "Payment method" -> matching.sortedWith(compareBy<ActivityEntry> {
+                        (it.expense?.method ?: it.transaction?.destination.orEmpty()).lowercase(Locale.getDefault())
+                    }.thenByDescending { it.date })
+                    else -> matching.sortedByDescending { it.date }
+                }
+            }
         }
     }
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -4122,7 +4135,9 @@ private fun loadAccountTransactions(context: Context): List<AccountTransaction> 
             val item = json.optJSONObject(index) ?: return@mapNotNull null
             val amount = item.optDouble("amount", Double.NaN)
             val type = item.optString("type")
-            if (item.optString("id").isBlank() || !amount.isFinite() || amount <= 0.0 || type !in setOf("deposit", "transfer")) {
+            if (item.optString("id").isBlank() || !amount.isFinite() || amount <= 0.0 ||
+                type !in setOf("deposit", "transfer", "loan_out", "loan_repayment")
+            ) {
                 return@mapNotNull null
             }
             AccountTransaction(
